@@ -1,6 +1,8 @@
 # Realtime API（实时语音）参考
 
 > 本功能仅存在于 `custom` 分支（Edint386/axonhub），上游 AxonHub 没有。
+>
+> 在渠道设置里打开了 Realtime 的渠道由上游的 WebSocket 网关处理，见 [Realtime WebSocket 网关](realtime-gateway.md)。普通渠道（没有 `settings.realtime`）仍走本页的 custom 中继。
 
 ## 概述
 

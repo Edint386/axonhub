@@ -54,7 +54,8 @@ test('does not flag a custom openai/realtime endpoint as legacy realtime', async
 
 test('getConfigurableApiFormatsForChannelType still offers openai/realtime', async () => {
   const { getConfigurableApiFormatsForChannelType } = await import('../channels/data/protocol-options.ts');
-  const { configurableChannelEndpointApiFormats } = await import('../channels/data/schema.ts');
+  const { loadChannelSchema } = await import('../channels/data/load-channel-schema.mjs');
+  const { configurableChannelEndpointApiFormats } = await loadChannelSchema();
   const formats = getConfigurableApiFormatsForChannelType('openai', configurableChannelEndpointApiFormats);
   if (!formats.includes('openai/realtime')) throw new Error('openai/realtime missing from configurable formats');
   if (formats.includes('openai/realtime-ws')) throw new Error('openai/realtime-ws should not be in endpoint format list');

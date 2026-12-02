@@ -13,6 +13,7 @@ import { Input } from '@/components/ui/input';
 import { Separator } from '@/components/ui/separator';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useAllChannelSummarys, useBulkUpdateChannelOrdering } from '../data/channels';
+import { OPENAI_REALTIME_HOST } from '../data/channel-realtime';
 import { ChannelSummary, ChannelSummaryConnection } from '../data/schema';
 import { parseOrderingWeightInput } from '../utils/ordering-weight';
 import {
@@ -74,6 +75,10 @@ const ChannelOrderingItemComponent = memo(function ChannelOrderingItemComponent(
   const { t } = useTranslation();
   const [localWeight, setLocalWeight] = useState(orderingWeight.toString());
   const [localPriority, setLocalPriority] = useState(priority.toString());
+  const realtime = channel.settings?.realtime;
+  const baseURL = realtime?.enabled
+    ? realtime.baseURL || (realtime.protocol === 'openai/realtime-ws' ? OPENAI_REALTIME_HOST : '')
+    : channel.baseURL;
 
   // Re-sync both drafts on every mode switch too. Radix Tabs focuses the trigger
   // before changing the value, so a valid edit is already committed on blur,
@@ -194,10 +199,14 @@ const ChannelOrderingItemComponent = memo(function ChannelOrderingItemComponent(
           </div>
         </div>
 
-        <div className='hidden flex-1 items-center gap-2 sm:flex'>
-          <div className='bg-border h-3 w-[1px]' />
-          <span className='text-muted-foreground truncate font-mono text-[10px] opacity-70'>{channel.baseURL}</span>
-        </div>
+        {baseURL && (
+          <div className='hidden min-w-0 flex-1 items-center gap-2 sm:flex'>
+            <div className='bg-border h-3 w-[1px] shrink-0' />
+            <span className='text-muted-foreground truncate font-mono text-[10px] opacity-70' title={baseURL}>
+              {baseURL}
+            </span>
+          </div>
+        )}
       </div>
 
       <div className='flex items-center gap-1 pr-1'>

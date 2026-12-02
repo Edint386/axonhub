@@ -1,6 +1,8 @@
 # Realtime API (voice) Reference
 
 > This feature is specific to the `custom` branch (Edint386/axonhub). It is not part of upstream AxonHub.
+>
+> Channels with Realtime enabled in channel settings are served by upstream's WebSocket gateway; see [Realtime WebSocket gateway](realtime-gateway.md). Ordinary channels (no `settings.realtime`) stay on this custom relay.
 
 ## Overview
 
