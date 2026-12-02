@@ -1,10 +1,13 @@
 import { z } from 'zod';
 import { pageInfoSchema } from '@/gql/pagination';
+import { vertexServiceAccountCredentialSchema, vertexServiceAccountShapeSchema } from './vertex-service-account';
 
 export const apiFormatSchema = z.enum([
   'openai/chat_completions',
   'openai/responses',
   'openai/responses-ws',
+  'openai/realtime',
+  'openai/realtime-ws',
   'openai/image_generation',
   'openai/image_edit',
   'openai/image_variation',
@@ -26,6 +29,7 @@ export const apiFormatSchema = z.enum([
   'jina/embeddings',
   'typesafe/systemone',
   'ollama/chat',
+  'qwen/realtime-ws',
 ]);
 
 export type ApiFormat = z.infer<typeof apiFormatSchema>;
@@ -57,6 +61,7 @@ export const configurableChannelEndpointApiFormatSchema = z.enum(configurableCha
 
 // Channel Endpoint
 export const channelEndpointSchema = z.object({
+  handshakeTimeoutMs: z.number().int().min(1000).max(60000).optional().nullable(),
   apiFormat: z.string().min(1),
   path: z.string().optional(),
   baseURL: z.url('Invalid URL').optional().or(z.literal('')),
@@ -423,7 +428,18 @@ export const channelResponseTimeoutSchema = z.object({
 export type ChannelResponseTimeout = z.infer<typeof channelResponseTimeoutSchema>;
 
 // Channel Settings
+export const channelRealtimeSchema = z.union([z.object({
+  enabled: z.boolean(),
+  protocol: z.enum(['openai/realtime-ws', 'qwen/realtime-ws']),
+  baseURL: z.string(),
+  path: z.string(),
+  handshakeTimeoutMs: z.number().int().min(1000).max(60000).optional().nullable(),
+  clientEventsPerSecond: z.number().int().min(256).max(4096).optional().nullable(),
+}), z.object({ enabled: z.literal(false), protocol: z.literal(''), baseURL: z.literal(''), path: z.literal(''), handshakeTimeoutMs: z.null().optional(), clientEventsPerSecond: z.number().int().min(256).max(4096).optional().nullable() })]);
+export type ChannelRealtime = z.infer<typeof channelRealtimeSchema>;
+
 export const channelSettingsSchema = z.object({
+  realtime: channelRealtimeSchema.optional().nullable(),
   extraModelPrefix: z.string().optional(),
   modelMappings: z.array(modelMappingSchema).optional().nullable(),
   autoTrimedModelPrefixes: z.array(z.string()).optional().nullable(),
@@ -490,6 +506,20 @@ export const channelCredentialsSchema = z.object({
         projectID: z.string(),
         apiKey: z.string(),
         region: z.string(),
+      })
+    )
+    .optional()
+    .nullable(),
+  // Service account credentials share the channel with the API key rows. credentialRef
+  // is issued by the backend and is read-only: it identifies a row for disable/test
+  // without exposing the JSON body.
+  vertexServiceAccounts: z
+    .array(
+      z.object({
+        projectID: z.string(),
+        region: z.string(),
+        jsonData: z.string(),
+        credentialRef: z.string().optional().nullable(),
       })
     )
     .optional()
@@ -635,635 +665,19 @@ export const pricingModeSchema = z.enum(['flat_fee', 'usage_per_unit', 'usage_ti
 export type PricingMode = z.infer<typeof pricingModeSchema>;
 
 // custom: realtime per-second billing (duration_seconds), see CUSTOM_BRANCH_RULES.md section 5.
-export const priceItemCodeSchema = z.enum(['prompt_tokens', 'completion_tokens', 'prompt_cached_tokens', 'prompt_write_cached_tokens', 'duration_seconds']);
-export type PriceItemCode = z.infer<typeof priceItemCodeSchema>;
-
-export const priceTierSchema = z.object({
-  upTo: z.number().nullable().optional(),
-  pricePerUnit: z.union([z.string(), z.number()]),
-});
-export type PriceTier = z.infer<typeof priceTierSchema>;
-
-export const tieredPricingSchema = z.object({
-  tiers: z.array(priceTierSchema),
-});
-export type TieredPricing = z.infer<typeof tieredPricingSchema>;
-
-// Pricing.mode on the wire is a non-null enum; the empty string is what the backend
-// emits for a variant-only aggregate pricing (see modelPriceItemSchema). null/undefined
-// are accepted too so hand-built prices still parse.
-export const pricingModeValueSchema = z
-  .union([pricingModeSchema, z.literal('')])
-  .nullable()
-  .optional();
-
-const pricingShapeSchema = z.object({
-  mode: pricingModeValueSchema,
-  flatFee: z.union([z.string(), z.number()]).nullable().optional(),
-  usagePerUnit: z.union([z.string(), z.number()]).nullable().optional(),
-  usageTiered: tieredPricingSchema.nullable().optional(),
-});
-
-// Validates the fields of a known mode. An empty/absent mode is skipped here;
-// modelPriceItemSchema decides when that is legal for the aggregate pricing.
-const validateKnownPricingMode = (pricing: z.infer<typeof pricingShapeSchema>, path: PropertyKey[], ctx: z.RefinementCtx) => {
-  if (!pricing.mode) return;
-  if (pricing.mode === 'flat_fee' && pricing.flatFee == null) {
-    ctx.addIssue({ code: 'custom', message: 'flatFee is required', path: [...path, 'flatFee'] });
-  } else if (pricing.mode === 'usage_per_unit' && pricing.usagePerUnit == null) {
-    ctx.addIssue({ code: 'custom', message: 'usagePerUnit is required', path: [...path, 'usagePerUnit'] });
-  } else if ((pricing.mode === 'usage_tiered' || pricing.mode === 'usage_volume') && !pricing.usageTiered) {
-    ctx.addIssue({ code: 'custom', message: 'usageTiered is required', path: [...path, 'usageTiered'] });
-  }
-};
-
-// Strict pricing: variants must always carry a real mode, so the enum stays non-optional.
-export const pricingSchema = z
-  .object({
-    mode: pricingModeSchema,
-    flatFee: z.union([z.string(), z.number()]).nullable().optional(),
-    usagePerUnit: z.union([z.string(), z.number()]).nullable().optional(),
-    usageTiered: tieredPricingSchema.nullable().optional(),
-  })
-  .superRefine((pricing, ctx) => validateKnownPricingMode(pricing, [], ctx));
-export type Pricing = z.infer<typeof pricingSchema>;
-
-export const promptWriteCacheVariantSchema = z.object({
-  variantCode: z.enum(['five_min', 'one_hour']),
-  pricing: pricingSchema,
-});
-export type PromptWriteCacheVariant = z.infer<typeof promptWriteCacheVariantSchema>;
-
-// An empty mode is only legal on the aggregate pricing of cache-write items whose
-// 5m/1h variants carry the rates: when both TTLs exist, no single aggregate rate is a
-// safe fallback, so the variants are the only source of truth. GQL carries this as the
-// empty string because Pricing.mode is a non-null enum; null/undefined are accepted too
-// so hand-built prices still parse.
-export const modelPriceItemSchema = z
-  .object({
-    itemCode: priceItemCodeSchema,
-    pricing: pricingShapeSchema,
-    promptWriteCacheVariants: z.array(promptWriteCacheVariantSchema).nullable().optional(),
-  })
-  .superRefine((item, ctx) => {
-    validateKnownPricingMode(item.pricing, ['pricing'], ctx);
-    if (item.pricing.mode) return;
-    const hasVariants = (item.promptWriteCacheVariants ?? []).length > 0;
-    if (item.itemCode !== 'prompt_write_cached_tokens' || !hasVariants) {
-      ctx.addIssue({ code: 'custom', message: 'mode is required', path: ['pricing', 'mode'] });
-    }
-  });
-export type ModelPriceItem = z.infer<typeof modelPriceItemSchema>;
-
-// Time-based price schedule schemas
-// DailyTimeRange uses "HH:mm" format strings (e.g. "03:00", "18:30")
-export const dailyTimeRangeSchema = z.object({
-  start: z.string(),
-  end: z.string(),
-});
-export type DailyTimeRange = z.infer<typeof dailyTimeRangeSchema>;
-
-export const dateRangeSchema = z.object({
-  start: z.string(),
-  end: z.string(),
-});
-export type DateRange = z.infer<typeof dateRangeSchema>;
-
-export const overrideWhenSchema = z.object({
-  dailyTime: dailyTimeRangeSchema.optional().nullable(),
-  weekdays: z.array(z.number().int().min(1).max(7)).optional().nullable(),
-  dateRange: dateRangeSchema.optional().nullable(),
-});
-export type OverrideWhen = z.infer<typeof overrideWhenSchema>;
-
-export const priceOverrideSchema = z.object({
-  name: z.string(),
-  priority: z.number().int(),
-  when: overrideWhenSchema,
-  items: z.array(modelPriceItemSchema),
-});
-export type PriceOverride = z.infer<typeof priceOverrideSchema>;
-
-export const priceScheduleSchema = z.object({
-  timezone: z.string(),
-  overrides: z.array(priceOverrideSchema),
-});
-export type PriceSchedule = z.infer<typeof priceScheduleSchema>;
-
-export const modelPriceSchema = z.object({
-  items: z.array(modelPriceItemSchema),
-  schedule: priceScheduleSchema.optional().nullable(),
-});
-export type ModelPrice = z.infer<typeof modelPriceSchema>;
-
-export const channelModelPriceSchema = z.object({
-  id: z.string(),
-  modelID: z.string(),
-  price: modelPriceSchema,
-});
-export type ChannelModelPrice = z.infer<typeof channelModelPriceSchema>;
-
-export const saveChannelModelPriceInputSchema = z.object({
-  modelId: z.string(),
-  price: modelPriceSchema,
-});
-export type SaveChannelModelPriceInput = z.infer<typeof saveChannelModelPriceInputSchema>;
-// Helper function to validate OAuth credentials
-function validateOAuthCredentials(type: string, apiKey: string | undefined, ctx: z.RefinementCtx) {
-  if (!apiKey) return;
-
-  const isCopilot = type === 'github_copilot';
-  const requiresJSON = isCopilot || type === 'xai_subscription';
-  if (requiresJSON && !apiKey.trim().startsWith('{')) {
-    ctx.addIssue({
-      code: 'custom' as const,
-      message: isCopilot ? 'channels.dialogs.oauth.errors.copilotCredentialsInvalid' : 'channels.dialogs.oauth.errors.credentialsInvalid',
-      path: ['credentials', 'apiKey'],
-    });
-    return;
-  }
-
-  // Only enforce JSON validation if it looks like JSON (starts with '{')
-  if (!apiKey.trim().startsWith('{')) return;
-
-  const issue = {
-    code: 'custom' as const,
-    message: 'channels.dialogs.oauth.errors.credentialsInvalid',
-    path: ['credentials', 'apiKey'],
-  };
-
-  let json: unknown;
-  try {
-    json = JSON.parse(apiKey);
-  } catch {
-    ctx.addIssue(issue);
-    return;
-  }
-
-  // Copilot and Claude Code can also use access-only credentials.
-  const parsed = z
-    .object({
-      access_token: z.string().min(1),
-      refresh_token: isCopilot || type === 'claudecode' ? z.string().optional() : z.string().min(1),
-    })
-    .safeParse(json);
-
-  if (!parsed.success) {
-    ctx.addIssue(issue);
-  }
-}
-
-// Vertex project and region are interpolated into the upstream request path, so the
-// write schemas constrain them to the characters Google permits. The backend
-// validator applies the same pattern.
-const vertexAPIKeyProjectIDPattern = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const vertexAPIKeyRegionPattern = /^[A-Za-z0-9][A-Za-z0-9-]*$/;
-
-// vertexAPIKeyCredentialSchema validates one project-bound Vertex credential.
-// defaultRegion fills an omitted region; omit it where an empty region must be
-// reported as an error instead.
-function vertexAPIKeyCredentialSchema(defaultRegion?: string) {
-  return z.object({
-    projectID: z.string().trim().regex(vertexAPIKeyProjectIDPattern, 'Vertex Project ID contains invalid characters'),
-    apiKey: z.string().trim().min(1, 'Vertex API key is required'),
-    region: defaultRegion
-      ? z.string().trim().regex(vertexAPIKeyRegionPattern, 'Vertex region contains invalid characters').default(defaultRegion)
-      : z.string().trim().regex(vertexAPIKeyRegionPattern, 'Vertex region contains invalid characters'),
-  });
-}
-
-// Shape-only counterpart of vertexAPIKeyCredentialSchema. The write field schemas must
-// accept a row the channel type never submits, so the strict rules are re-applied per
-// channel type in validateVertexAPIKeys instead of on the field itself.
-const vertexAPIKeyShapeSchema = z.object({
-  projectID: z.string(),
-  apiKey: z.string(),
-  region: z.string().default('global'),
-});
-
-// Vertex rows only mean something on a gemini_vertex channel. Validating them behind
-// the type check keeps a leftover row from blocking an ordinary channel, whose submit
-// clears vertexApiKeys for the non-Vertex type.
-function validateVertexAPIKeys(
-  channelType: string | undefined,
-  credentials: { vertexApiKeys?: { projectID: string; apiKey: string; region?: string }[] | null } | undefined,
-  ctx: z.RefinementCtx
-) {
-  if (channelType !== 'gemini_vertex') {
-    return;
-  }
-
-  const rowSchema = vertexAPIKeyCredentialSchema('global');
-  const rows = credentials?.vertexApiKeys;
-
-  // An empty list is itself an error: create always materialises the field, and an
-  // update that sends one is clearing the last binding.
-  if (rows && !rows.length) {
-    ctx.addIssue({
-      code: 'custom' as const,
-      message: 'At least one Vertex API key is required',
-      path: ['credentials', 'vertexApiKeys'],
-    });
-    return;
-  }
-
-  (rows ?? []).forEach((row, index) => {
-    const parsed = rowSchema.safeParse(row);
-    if (parsed.success) {
-      return;
-    }
-
-    parsed.error.issues.forEach((issue) => {
-      ctx.addIssue({
-        code: 'custom' as const,
-        message: issue.message,
-        path: ['credentials', 'vertexApiKeys', index, ...issue.path],
-      });
-    });
-  });
-}
-
-// Create Channel Input
-
-// A saved base URL must not keep template placeholders such as <account_id>:
-// the channel would be stored unresolved and only fail on its first request,
-// with an upstream error that hides the cause.
-const channelBaseURLSchema = z
-  .string()
-  .url('Please enter a valid URL')
-  .refine((value) => !/[<>]/.test(value), 'Replace placeholders such as <account_id> with real values');
-
-export const createChannelInputSchema = z
-  .object({
-    type: channelTypeSchema,
-    baseURL: channelBaseURLSchema,
-    name: z.string().min(1, 'Name is required'),
-    policies: channelPoliciesSchema.optional(),
-    supportedModels: z.array(z.string()).min(0, 'At least one supported model is required'),
-    autoSyncSupportedModels: z.boolean().optional().default(false),
-    autoSyncModelPattern: z.string().optional().default(''),
-    manualModels: z.array(z.string()).optional().nullable(),
-    tags: z.array(z.string()).optional().default([]),
-    defaultTestModel: z.string().min(1, 'Please select a default test model'),
-    remark: z.string().optional(),
-    orderingWeight: z.number().int().optional(),
-    priority: optionalIntInputSchema,
-    settings: channelSettingsSchema.optional(),
-    endpoints: z.array(channelEndpointSchema).optional(),
-    credentials: z.object({
-      // apiKey is used for OAuth credentials (JSON string with access_token, refresh_token)
-      apiKey: z.string().optional(),
-      // apiKeys is used for regular API keys (multiple keys for load balancing)
-      apiKeys: z.array(z.string()).optional().default([]),
-      // Vertex credentials are project-bound triples; an omitted region defaults to global.
-      vertexApiKeys: z.array(vertexAPIKeyShapeSchema).optional().default([]),
-      // Optional management key used only by the backend for quota checks
-      managementApiKey: z.string().optional(),
-      gcp: z
-        .object({
-          region: z.string().optional(),
-          projectID: z.string().optional(),
-          jsonData: z.string().optional(),
-        })
-        .optional(),
-    }),
-  })
-  .superRefine((data, ctx) => {
-    const hasApiKey = data.credentials.apiKey && data.credentials.apiKey.trim().length > 0;
-    const hasApiKeys = data.credentials.apiKeys && data.credentials.apiKeys.some((k) => k.trim().length > 0);
-    const isOAuthType =
-      (data.type === 'codex' && !hasApiKeys) ||
-      (data.type === 'claudecode' && !hasApiKeys) ||
-      data.type === 'antigravity' ||
-      data.type === 'github_copilot' ||
-      data.type === 'xai_subscription';
-
-    // github_copilot requires credentials.apiKey (OAuth JSON with access_token)
-    if (data.type === 'github_copilot' && !hasApiKey) {
-      ctx.addIssue({
-        code: 'custom' as const,
-        message: 'channels.dialogs.oauth.errors.copilotCredentialsRequired',
-        path: ['credentials', 'apiKey'],
-      });
-    }
-
-    // Validate that at least one credential type is provided. A Vertex key only counts
-    // on a gemini_vertex channel, so it must not satisfy an ordinary channel.
-    if (!hasApiKey && !hasApiKeys && data.type !== 'anthropic_aws' && data.type !== 'anthropic_gcp' && data.type !== 'gemini_vertex') {
-      ctx.addIssue({
-        code: 'custom' as const,
-        message: 'At least one API Key is required',
-        path: ['credentials', 'apiKeys'],
-      });
-    }
-
-    // For OAuth types, validate the OAuth JSON format if apiKey is provided
-    if (isOAuthType && hasApiKey) {
-      validateOAuthCredentials(data.type, data.credentials.apiKey, ctx);
-    }
-    // 如果是 anthropic_gcp 类型，GCP 字段必填（精确到字段级报错）
-    if (data.type === 'anthropic_gcp') {
-      const gcp = data.credentials?.gcp;
-      if (!gcp?.region) {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'GCP Region is required',
-          path: ['credentials', 'gcp', 'region'],
-        });
-      }
-      if (!gcp?.projectID) {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'GCP Project ID is required',
-          path: ['credentials', 'gcp', 'projectID'],
-        });
-      }
-      if (!gcp?.jsonData) {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'GCP Service Account JSON is required',
-          path: ['credentials', 'gcp', 'jsonData'],
-        });
-      }
-    }
-
-    // Vertex rows carry project and region, so their own rules report a missing field
-    // or an invalid project/region, and an empty list is rejected.
-    validateVertexAPIKeys(data.type, data.credentials, ctx);
-  });
-export type CreateChannelInput = z.infer<typeof createChannelInputSchema>;
-
-// Update Channel Input
-export const updateChannelInputSchema = z
-  .object({
-    type: channelTypeSchema.optional(),
-    baseURL: channelBaseURLSchema.optional(),
-    name: z.string().min(1, 'Name is required').optional(),
-    policies: channelPoliciesSchema.optional(),
-    supportedModels: z.array(z.string()).min(1, 'At least one supported model is required').optional(),
-    autoSyncSupportedModels: z.boolean().optional(),
-    autoSyncModelPattern: z.string().optional(),
-    manualModels: z.array(z.string()).optional().nullable(),
-    tags: z.array(z.string()).optional(),
-    defaultTestModel: z.string().min(1, 'Please select a default test model').optional(),
-    settings: channelSettingsSchema.optional(),
-    errorMessage: z.string().optional().nullable(),
-    remark: z.string().optional().nullable(),
-    endpoints: z.array(channelEndpointSchema).optional(),
-    credentials: z
-      .object({
-        // apiKey 用于 OAuth 凭据 (codex/claudecode/antigravity)，存储 JSON 字符串（含 access_token, refresh_token）
-        apiKey: z.string().optional(),
-        // apiKeys 用于普通 API Key（支持多 key 负载均衡），OAuth 类型不使用此字段
-        apiKeys: z.array(z.string()).optional(),
-        // Vertex credentials are project-bound triples; an omitted region defaults to global.
-        vertexApiKeys: z.array(vertexAPIKeyShapeSchema).optional(),
-        // Optional management key used only by the backend for quota checks
-        managementApiKey: z.string().optional(),
-        gcp: z
-          .object({
-            region: z.string().optional(),
-            projectID: z.string().optional(),
-            jsonData: z.string().optional(),
-          })
-          .optional(),
-    })
-      .optional(),
-    orderingWeight: z.number().optional(),
-    priority: optionalIntInputSchema,
-  })
-  .superRefine((data, ctx) => {
-    const effectiveType = data.type;
-    const hasApiKey = data.credentials?.apiKey && data.credentials.apiKey.trim().length > 0;
-    const hasApiKeys = (data.credentials?.apiKeys?.length ?? 0) > 0;
-
-    // For OAuth validation on updates: validate if type is OAuth, or if credentials.apiKey is provided
-    // (which indicates OAuth credentials are being set)
-    const isOAuthType =
-      (effectiveType === 'codex' && !hasApiKeys) ||
-      (effectiveType === 'claudecode' && !hasApiKeys) ||
-      effectiveType === 'antigravity' ||
-      effectiveType === 'github_copilot' ||
-      effectiveType === 'xai_subscription';
-
-    // Derive type from parent context if not available
-    let derivedType = effectiveType;
-    if (!derivedType && hasApiKey) {
-      // Try to get type from parent context
-      const parent = ctx.parent;
-      if (parent && typeof parent === 'object' && 'type' in parent) {
-        derivedType = (parent as { type?: string }).type;
-      }
-    }
-
-    // If we have an OAuth key but no type, check if it looks like Copilot credentials
-    const isCopilotKey = hasApiKey && data.credentials?.apiKey?.trim().startsWith('{');
-    const usesThirdPartyKeys = (effectiveType === 'codex' || effectiveType === 'claudecode') && hasApiKeys;
-
-    if (!usesThirdPartyKeys && (isOAuthType || derivedType === 'github_copilot' || isCopilotKey)) {
-      if (isCopilotKey && !derivedType) {
-        try {
-          const parsed = JSON.parse(data.credentials.apiKey);
-          if (!parsed.access_token) {
-            ctx.addIssue({
-              code: 'custom',
-              message: 'channels.dialogs.oauth.errors.copilotCredentialsInvalid',
-              path: ['credentials', 'apiKey'],
-            });
-          }
-        } catch {
-          ctx.addIssue({
-            code: 'custom',
-            message: 'channels.dialogs.oauth.errors.copilotCredentialsInvalid',
-            path: ['credentials', 'apiKey'],
-          });
-        }
-        return;
-      }
-      validateOAuthCredentials(derivedType, data.credentials?.apiKey, ctx);
-    }
-
-    // 如果是 anthropic_gcp 类型且提供了 credentials，GCP 字段必填（字段级报错）
-    if (data.type === 'anthropic_gcp' && data.credentials) {
-      const gcp = data.credentials.gcp;
-      if (!gcp?.region) {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'GCP Region is required',
-          path: ['credentials', 'gcp', 'region'],
-        });
-      }
-      if (!gcp?.projectID) {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'GCP Project ID is required',
-          path: ['credentials', 'gcp', 'projectID'],
-        });
-      }
-      if (!gcp?.jsonData) {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'GCP Service Account JSON is required',
-          path: ['credentials', 'gcp', 'jsonData'],
-        });
-      }
-    }
-
-    // An update may clear the list, so an empty array is itself an error.
-    validateVertexAPIKeys(data.type, data.credentials, ctx);
-  });
-
-export type UpdateChannelInput = z.infer<typeof updateChannelInputSchema>;
-
-// Channel Connection (for pagination)
-export const channelConnectionSchema = z.object({
-  edges: z.array(
-    z.object({
-      node: channelSchema,
-      cursor: z.string(),
-    })
-  ),
-  pageInfo: pageInfoSchema,
-  totalCount: z.number(),
-});
-export type ChannelConnection = z.infer<typeof channelConnectionSchema>;
-
-// Bulk Import Schemas
-export const bulkImportChannelItemSchema = z.object({
-  type: channelTypeSchema,
-  name: z.string().min(1, 'Name is required'),
-  baseURL: channelBaseURLSchema,
-  apiKey: z.string().min(1, 'API Key is required'),
-  supportedModels: z.array(z.string()).min(1, 'At least one supported model is required'),
-  defaultTestModel: z.string().min(1, 'Please select a default test model'),
-});
-export type BulkImportChannelItem = z.infer<typeof bulkImportChannelItemSchema>;
-
-export const bulkImportChannelsInputSchema = z.object({
-  channels: z.array(bulkImportChannelItemSchema).min(1, 'At least one channel is required'),
-});
-export type BulkImportChannelsInput = z.infer<typeof bulkImportChannelsInputSchema>;
-
-export const bulkImportChannelsResultSchema = z.object({
-  success: z.boolean(),
-  created: z.number(),
-  failed: z.number(),
-  errors: z.array(z.string()).optional().nullable(),
-  channels: z.array(channelSchema).nullable(),
-});
-export type BulkImportChannelsResult = z.infer<typeof bulkImportChannelsResultSchema>;
-
-// Raw text input for bulk import
-export const bulkImportTextSchema = z.object({
-  text: z.string().min(1, 'Please enter data to import'),
-});
-export type BulkImportText = z.infer<typeof bulkImportTextSchema>;
-
-// Bulk Ordering Schemas
-export const channelOrderingItemSchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  type: channelTypeSchema,
-  status: channelStatusSchema,
-  baseURL: z.string(),
-  orderingWeight: z.number(),
-  tags: z.array(z.string()).optional().default([]).nullable(),
-  supportedModels: z.array(z.string()).optional().default([]).nullable(),
-  allModelEntries: z.array(channelModelEntrySchema).optional(),
-});
-export type ChannelOrderingItem = z.infer<typeof channelOrderingItemSchema>;
-
-export const channelOrderingConnectionSchema = z.object({
-  edges: z.array(
-    z.object({
-      node: channelOrderingItemSchema,
-    })
-  ),
-  totalCount: z.number(),
-});
-export type ChannelOrderingConnection = z.infer<typeof channelOrderingConnectionSchema>;
-
-export const channelSummarySchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  type: channelTypeSchema,
-  status: channelStatusSchema,
-  baseURL: z.string(),
-  orderingWeight: z.number(),
-  priority: z.number(),
-  tags: z.array(z.string()).optional().default([]).nullable(),
-  endpoints: z.array(channelEndpointSchema).optional().default([]).nullable(),
-  allModelEntries: z.array(channelModelEntrySchema).optional().default([]),
-});
-export type ChannelSummary = z.infer<typeof channelSummarySchema>;
-
-export const channelSummaryConnectionSchema = z.object({
-  edges: z.array(
-    z.object({
-      node: channelSummarySchema,
-    })
-  ),
-  totalCount: z.number(),
-});
-export type ChannelSummaryConnection = z.infer<typeof channelSummaryConnectionSchema>;
-
-export const bulkUpdateChannelOrderingInputSchema = z.object({
-  channels: z
-    .array(
-      z
-        .object({
-          id: z.string(),
-          orderingWeight: z.number().optional(),
-          priority: z.number().int().optional(),
-        })
-        .refine((item) => item.orderingWeight !== undefined || item.priority !== undefined, {
-          message: 'orderingWeight or priority is required',
-        })
-    )
-    .min(1, 'At least one channel is required'),
-});
-export type BulkUpdateChannelOrderingInput = z.infer<typeof bulkUpdateChannelOrderingInputSchema>;
-
-export const bulkUpdateChannelOrderingResultSchema = z.object({
-  success: z.boolean(),
-  updated: z.number(),
-  channels: z.array(channelSchema),
-});
-export type BulkUpdateChannelOrderingResult = z.infer<typeof bulkUpdateChannelOrderingResultSchema>;
-
-export const bulkAutoDisableActionSchema = z.enum(['write_rules', 'inherit', 'off']);
-export type BulkAutoDisableAction = z.infer<typeof bulkAutoDisableActionSchema>;
-
-export const bulkUpdateChannelAutoDisableInputSchema = z.object({
-  channelIDs: z.array(z.string()).min(1),
-  action: bulkAutoDisableActionSchema,
-  rules: z.array(apiKeyAutoDisableRuleSchema).optional(),
-});
-export type BulkUpdateChannelAutoDisableInput = z.infer<typeof bulkUpdateChannelAutoDisableInputSchema>;
-
-export const channelAutoDisableCopySourceSchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  policies: channelPoliciesSchema.optional().nullable(),
-});
-export type ChannelAutoDisableCopySource = z.infer<typeof channelAutoDisableCopySourceSchema>;
-
-// Mutation only selects id/name/policies; do not parse with the full channelSchema.
-export const bulkUpdateChannelAutoDisablePayloadSchema = z.object({
-  success: z.boolean(),
-  updated: z.number(),
-  channels: z.array(channelAutoDisableCopySourceSchema),
-});
-export type BulkUpdateChannelAutoDisablePayload = z.infer<typeof bulkUpdateChannelAutoDisablePayloadSchema>;
-
-// Re-export template types from templates.ts
-export type {
-  ChannelOverrideTemplate,
-  ChannelOverrideTemplateConnection,
-  CreateChannelOverrideTemplateInput,
-  UpdateChannelOverrideTemplateInput,
-  ApplyChannelOverrideTemplateInput,
-  ApplyChannelOverrideTemplatePayload,
-  ClearChannelOverrideTemplatesInput,
-  ClearChannelOverrideTemplatesPayload,
-} from './templates';
+export const priceItemCodeSchema = z.enum([
+  'prompt_tokens',
+  'completion_tokens',
+  'prompt_cached_tokens',
+  'prompt_write_cached_tokens',
+  'realtime_input_text_tokens',
+  'realtime_input_audio_tokens',
+  'realtime_output_text_tokens',
+  'realtime_output_audio_tokens',
+  'realtime_input_image_tokens',
+  'realtime_cached_input_text_tokens',
+  'realtime_cached_input_audio_tokens',
+  'realtime_translation_audio_samples',
+  'realtime_cached_input_image_tokens',,
+  'duration_seconds',
+]);

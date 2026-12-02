@@ -891,17 +891,38 @@ func (svc *BackupService) restoreChannels(
 		if chData == nil {
 			continue
 		}
-
 		existing, err := db.Channel.Query().
 			Where(channel.Name(chData.Name)).
 			First(ctx)
 		if err != nil && !ent.IsNotFound(err) {
 			return nil, err
 		}
+		if existing != nil && opts.ChannelConflictStrategy == ConflictStrategySkip {
+			log.Info(ctx, "skipping existing channel", log.String("channel", chData.Name))
+			continue
+		}
+		kind := chData.Type
+		if existing != nil {
+			kind = existing.Type // Overwrite preserves the existing channel's provider.
+		}
+		settings, endpoints, migrated, err := biz.ConvertLegacyChannelRealtime(kind, chData.Settings, chData.Endpoints)
+		if err != nil {
+			return nil, fmt.Errorf("invalid restored legacy Realtime configuration: %w", err)
+		}
+		if settings != nil {
+			if err := biz.ValidateChannelRealtime(kind, settings.Realtime); err != nil {
+				return nil, fmt.Errorf("invalid restored channel Realtime configuration: %w", err)
+			}
+		}
+		if migrated {
+			if err := biz.ValidateEndpoints(endpoints, chData.BaseURL); err != nil {
+				return nil, fmt.Errorf("invalid restored channel endpoints: %w", err)
+			}
+		}
 
 		credentials := chData.Credentials
-		// Check if credentials are empty (no API key and no OAuth)
-		if credentials.APIKey == "" && len(credentials.APIKeys) == 0 && credentials.OAuth == nil {
+		if credentials.APIKey == "" && len(credentials.APIKeys) == 0 && credentials.OAuth == nil &&
+			len(credentials.VertexAPIKeys) == 0 && len(credentials.VertexServiceAccounts) == 0 {
 			continue
 		}
 
@@ -937,7 +958,7 @@ func (svc *BackupService) restoreChannels(
 					SetManualModels(chData.ManualModels).
 					SetTags(chData.Tags).
 					SetDefaultTestModel(chData.DefaultTestModel).
-					SetSettings(chData.Settings).
+					SetSettings(settings).
 					SetOrderingWeight(chData.OrderingWeight).
 					SetPriority(chData.Priority)
 				if hasModelPriceMultiplier {
@@ -945,6 +966,10 @@ func (svc *BackupService) restoreChannels(
 				}
 				if hasCallerAccessPolicy {
 					update.SetCallerAccessMode(chData.CallerAccessMode)
+				}
+
+				if migrated {
+					update.SetEndpoints(endpoints)
 				}
 
 				if chData.Remark != nil {
@@ -983,7 +1008,7 @@ func (svc *BackupService) restoreChannels(
 				SetManualModels(chData.ManualModels).
 				SetTags(chData.Tags).
 				SetDefaultTestModel(chData.DefaultTestModel).
-				SetSettings(chData.Settings).
+				SetSettings(settings).
 				SetOrderingWeight(chData.OrderingWeight).
 				SetPriority(chData.Priority)
 			if hasModelPriceMultiplier {
@@ -991,6 +1016,10 @@ func (svc *BackupService) restoreChannels(
 			}
 			if hasCallerAccessPolicy {
 				create.SetCallerAccessMode(chData.CallerAccessMode)
+			}
+
+			if migrated {
+				create.SetEndpoints(endpoints)
 			}
 
 			if chData.Remark != nil {

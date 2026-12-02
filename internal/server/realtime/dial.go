@@ -1,240 +1,233 @@
+// 职责: 使用受信任地址、安全 DNS 与渠道代理建立实时上游连接。
+// 关联文件:
+//
+//	llm/realtime/endpoint.go
+//	llm/httpclient/client.go
+//	internal/server/orchestrator/realtime.go
+//
+// 注意事项:
+//
+//	TLS 证书验证始终启用；直连解析后固定公网 IP，禁止回环和私网探测。
+
 package realtime
 
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
+	"github.com/tidwall/gjson"
 
 	"github.com/looplj/axonhub/llm/httpclient"
 )
 
-var (
-	// ErrDialTimeout is returned when the upstream handshake did not complete in time.
-	ErrDialTimeout = errors.New("realtime: upstream websocket handshake timed out")
-	// ErrDialNetwork is returned when the upstream could not be reached at all.
-	ErrDialNetwork = errors.New("realtime: upstream websocket dial failed")
-	// ErrUnsupportedProxy is returned when the channel proxy cannot carry a WebSocket dial.
-	ErrUnsupportedProxy = errors.New("realtime: channel proxy scheme is not supported for websocket dials")
+func Dial(ctx context.Context, target, key string, proxy *httpclient.ProxyConfig, timeout time.Duration, safetyIdentifier ...string) (*websocket.Conn, error) {
+	transport := &http.Transport{
+		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		DialContext:     publicDial,
+	}
+	defer transport.CloseIdleConnections()
+	// An explicitly configured proxy is trusted administrative infrastructure.
+	// Only the fixed, validated provider target receives the upstream credential.
+	if proxy == nil {
+		proxy = &httpclient.ProxyConfig{Type: httpclient.ProxyTypeEnvironment}
+	}
+	if proxy != nil {
+		switch proxy.Type {
+		case httpclient.ProxyTypeEnvironment:
+			targetURL, err := url.Parse(target)
+			if err != nil {
+				return nil, errors.New("invalid upstream URL")
+			}
+			targetURL.Scheme = "https"
+			proxyURL, err := http.ProxyFromEnvironment(&http.Request{URL: targetURL})
+			if err != nil {
+				return nil, errors.New("invalid environment proxy")
+			}
+			if proxyURL != nil {
+				transport.Proxy = http.ProxyURL(proxyURL)
+				transport.DialContext = nil
+			}
+		case httpclient.ProxyTypeURL:
+			u, err := url.Parse(proxy.URL)
+			if err != nil || u.Host == "" {
+				return nil, errors.New("invalid channel proxy")
+			}
+			if proxy.Username != "" {
+				u.User = url.UserPassword(proxy.Username, proxy.Password)
+			}
+			transport.Proxy = http.ProxyURL(u)
+			transport.DialContext = nil
+		case "", httpclient.ProxyTypeDisabled:
+		default:
+			return nil, errors.New("unsupported channel proxy")
+		}
+	}
+	headers := http.Header{"Authorization": []string{"Bearer " + key}}
+	if len(safetyIdentifier) > 0 && safetyIdentifier[0] != "" {
+		headers.Set("Openai-Safety-Identifier", safetyIdentifier[0])
+	}
+	dialCtx := ctx
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		dialCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	conn, response, err := websocket.Dial(dialCtx, target, &websocket.DialOptions{
+		HTTPClient: &http.Client{
+			Transport: transport,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+		HTTPHeader: headers,
+	})
+	var failureReason string
+	if err != nil {
+		failureReason = handshakeFailureReason(response, key)
+	}
+	if response != nil && response.Body != nil {
+		response.Body.Close()
+	}
+	if err != nil {
+		status := 0
+		if response != nil {
+			status = response.StatusCode
+		}
+		return nil, &HandshakeError{Status: status, FailureReason: failureReason, Cause: err}
+	}
+	return conn, nil
+}
+
+func publicDial(ctx context.Context, network, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, errors.New("invalid realtime host")
+	}
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil || len(ips) == 0 {
+		return nil, errors.New("realtime DNS lookup failed")
+	}
+	for _, ip := range ips {
+		if !ip.IP.IsGlobalUnicast() || ip.IP.IsPrivate() || ip.IP.IsLoopback() || ip.IP.IsLinkLocalUnicast() {
+			return nil, errors.New("realtime host resolved to a forbidden address")
+		}
+	}
+	var dialer net.Dialer
+	dialer.Timeout = 10 * time.Second
+	dialer.KeepAlive = 30 * time.Second
+	return dialValidatedIPs(ctx, network, port, ips, dialer.DialContext)
+}
+
+func dialValidatedIPs(ctx context.Context, network, port string, ips []net.IPAddr, dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
+	var lastErr error
+	for _, ip := range ips {
+		conn, err := dial(ctx, network, net.JoinHostPort(ip.IP.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	if lastErr == nil {
+		return nil, errors.New("realtime DNS lookup returned no addresses")
+	}
+	return nil, lastErr
+}
+
+// Dialer separates connection establishment from routing and session processing.
+type Dialer interface {
+	Connect(context.Context, string, string, *httpclient.ProxyConfig, time.Duration, ...string) (*websocket.Conn, error)
+}
+type SecureDialer struct{}
+
+func (SecureDialer) Connect(ctx context.Context, target, key string, proxy *httpclient.ProxyConfig, timeout time.Duration, safety ...string) (*websocket.Conn, error) {
+	return Dial(ctx, target, key, proxy, timeout, safety...)
+}
+
+// HandshakeError retains the HTTP status and a safe cause, never provider headers/body or URLs.
+type HandshakeError struct {
+	Status        int
+	FailureReason string
+	Cause         error
+}
+
+func (e *HandshakeError) Error() string {
+	if e.Status == 0 {
+		return "realtime upstream TLS, DNS or connection failed"
+	}
+	return fmt.Sprintf("realtime upstream WebSocket handshake failed (HTTP %d)", e.Status)
+}
+
+func (e *HandshakeError) Unwrap() error { return e.Cause }
+
+const (
+	maxHandshakeFailureBodyBytes   = 8 << 10
+	maxHandshakeFailureReasonRunes = 256
 )
 
-// maxHandshakeErrorBody caps the rejected-handshake body kept for error reporting.
-const maxHandshakeErrorBody = 64 << 10
+var (
+	handshakeSecretAssignment = regexp.MustCompile(`(?i)\b(authorization|api[_ -]?key|token|secret)\b(\s*[:=]\s*)([^,\s;"'}]+)`)
+	handshakeBearerCredential = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*`)
+	handshakeAPIKeyPattern    = regexp.MustCompile(`\b(?:sk|rk|pk)-[A-Za-z0-9_-]{12,}\b`)
+	handshakeBase64Pattern    = regexp.MustCompile(`[A-Za-z0-9+/=_-]{48,}`)
+)
 
-// hopByHopHeaders must never be forwarded on a WebSocket handshake; gorilla sets its own.
-var hopByHopHeaders = []string{
-	"Connection", "Upgrade", "Keep-Alive", "Proxy-Connection", "Transfer-Encoding", "Te", "Trailer",
-	"Host", "Content-Length", "Content-Type",
-	"Sec-Websocket-Key", "Sec-Websocket-Version", "Sec-Websocket-Extensions", "Sec-Websocket-Protocol", "Sec-Websocket-Accept",
+// handshakeFailureReason retains only bounded error fields for internal API
+// key auto-disable matching. HandshakeError.Error and logs remain generic.
+func handshakeFailureReason(response *http.Response, apiKey string) string {
+	if response == nil || response.Body == nil {
+		return ""
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxHandshakeFailureBodyBytes))
+	if err != nil || len(body) == 0 {
+		return ""
+	}
+
+	parts := make([]string, 0, 2)
+	for _, path := range []string{"error.code", "error.message", "code", "message"} {
+		value := strings.TrimSpace(gjson.GetBytes(body, path).String())
+		if value != "" && !slices.Contains(parts, value) {
+			parts = append(parts, value)
+		}
+	}
+	if len(parts) == 0 && !json.Valid(body) {
+		parts = append(parts, string(body))
+	}
+	return sanitizeHandshakeFailureReason(strings.Join(parts, ": "), apiKey)
 }
 
-// DialUpstream opens a WebSocket connection to wsURL reusing the channel HTTP client's proxy and
-// TLS settings. A rejected handshake is returned as *httpclient.Error carrying the upstream
-// status, headers and body; timeouts wrap ErrDialTimeout and other failures wrap ErrDialNetwork.
-func DialUpstream(ctx context.Context, hc *httpclient.HttpClient, wsURL string, headers http.Header, handshakeTimeout time.Duration) (*websocket.Conn, http.Header, error) {
-	dialer, err := newDialer(hc, wsURL, handshakeTimeout)
-	if err != nil {
-		return nil, nil, err
+func sanitizeHandshakeFailureReason(reason, apiKey string) string {
+	if apiKey != "" {
+		reason = strings.ReplaceAll(reason, apiKey, "[redacted]")
 	}
-
-	conn, resp, err := dialer.DialContext(ctx, wsURL, sanitizeDialHeaders(headers))
-	if err != nil {
-		// gorilla also hands back the response for a 101 whose Upgrade, Connection or
-		// Sec-WebSocket-Accept header is wrong (a misbehaving proxy, say); only a real
-		// rejection (3xx and above) is an upstream answer worth reporting with its status.
-		if resp != nil && resp.StatusCode >= http.StatusMultipleChoices {
-			return nil, resp.Header, handshakeError(wsURL, resp)
+	reason = handshakeSecretAssignment.ReplaceAllString(reason, "$1$2[redacted]")
+	reason = handshakeBearerCredential.ReplaceAllString(reason, "Bearer [redacted]")
+	reason = handshakeAPIKeyPattern.ReplaceAllString(reason, "[redacted]")
+	reason = handshakeBase64Pattern.ReplaceAllString(reason, "[redacted]")
+	reason = strings.Map(func(char rune) rune {
+		if unicode.IsControl(char) {
+			return ' '
 		}
-
-		if resp != nil {
-			_ = resp.Body.Close()
-
-			return nil, resp.Header, fmt.Errorf("%w: %w (upstream answered %s without completing the websocket handshake)", ErrDialNetwork, err, resp.Status)
-		}
-
-		if isTimeout(err) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, nil, fmt.Errorf("%w: %w", ErrDialTimeout, err)
-		}
-
-		return nil, nil, fmt.Errorf("%w: %w", ErrDialNetwork, err)
+		return char
+	}, reason)
+	runes := []rune(strings.Join(strings.Fields(reason), " "))
+	if len(runes) > maxHandshakeFailureReasonRunes {
+		runes = runes[:maxHandshakeFailureReasonRunes]
 	}
-
-	var respHeader http.Header
-	if resp != nil {
-		respHeader = resp.Header
-	}
-
-	return conn, respHeader, nil
-}
-
-// newDialer builds a gorilla Dialer from the channel HTTP client: proxy function, the
-// transport's DialContext (so SOCKS proxies configured on the channel are honoured) and a TLS
-// config pinned to HTTP/1.1 (gorilla cannot speak h2). Without a client the environment proxy
-// applies; either way the proxy scheme is checked before dialing.
-func newDialer(hc *httpclient.HttpClient, wsURL string, handshakeTimeout time.Duration) (*websocket.Dialer, error) {
-	dialer := &websocket.Dialer{
-		HandshakeTimeout: handshakeTimeout,
-	}
-
-	proxyFunc := http.ProxyFromEnvironment
-	if hc != nil {
-		if channelProxy := hc.ProxyFunc(); channelProxy != nil {
-			proxyFunc = channelProxy
-		}
-	}
-
-	dialer.Proxy = websocketProxyFunc(proxyFunc)
-
-	proxyURL, err := proxyForURL(dialer.Proxy, wsURL)
-	if err != nil {
-		return nil, err
-	}
-
-	if hc != nil {
-		if native := hc.GetNativeClient(); native != nil {
-			if transport, ok := native.Transport.(*http.Transport); ok && transport != nil {
-				if transport.DialContext != nil {
-					dialer.NetDialContext = transport.DialContext
-				}
-
-				if transport.TLSClientConfig != nil {
-					tlsConfig := transport.TLSClientConfig.Clone()
-					tlsConfig.NextProtos = []string{"http/1.1"}
-					dialer.TLSClientConfig = tlsConfig
-				}
-			}
-		}
-	}
-
-	if dialer.TLSClientConfig == nil {
-		dialer.TLSClientConfig = &tls.Config{NextProtos: []string{"http/1.1"}, MinVersion: tls.VersionTLS12}
-	}
-
-	// Direct dials keep a tail of the stream so oversized close reasons survive (see tailconn.go).
-	// Through a proxy gorilla owns the connection setup, so the tail is skipped there.
-	if proxyURL == nil {
-		installTailDial(dialer)
-	}
-
-	return dialer, nil
-}
-
-// websocketProxyFunc adapts a proxy function to what gorilla can dial: gorilla's proxy
-// registry only knows "http" and "socks5", so "socks5h" (same SOCKS5 dial, hostname resolved by
-// the proxy, which gorilla's SOCKS5 dialer does anyway) is rewritten to "socks5" and every other
-// scheme fails with ErrUnsupportedProxy. A nil proxy function is passed through unchanged.
-func websocketProxyFunc(proxyFunc func(*http.Request) (*url.URL, error)) func(*http.Request) (*url.URL, error) {
-	if proxyFunc == nil {
-		return nil
-	}
-
-	return func(r *http.Request) (*url.URL, error) {
-		proxyURL, err := proxyFunc(r)
-		if err != nil || proxyURL == nil {
-			return proxyURL, err
-		}
-
-		switch strings.ToLower(proxyURL.Scheme) {
-		case "http", "socks5":
-			return proxyURL, nil
-		case "socks5h":
-			rewritten := *proxyURL
-			rewritten.Scheme = "socks5"
-
-			return &rewritten, nil
-		default:
-			return nil, fmt.Errorf("%w: %s", ErrUnsupportedProxy, proxyURL.Scheme)
-		}
-	}
-}
-
-// proxyForURL evaluates the proxy function for the https form of the websocket URL. A nil
-// proxy function yields no proxy.
-func proxyForURL(proxyFunc func(*http.Request) (*url.URL, error), wsURL string) (*url.URL, error) {
-	if proxyFunc == nil {
-		return nil, nil
-	}
-
-	target, err := url.Parse(wsURL)
-	if err != nil {
-		return nil, fmt.Errorf("parse websocket url: %w", err)
-	}
-
-	switch target.Scheme {
-	case "wss":
-		target.Scheme = "https"
-	case "ws":
-		target.Scheme = "http"
-	}
-
-	req := &http.Request{Method: http.MethodGet, URL: target, Header: http.Header{}, Host: target.Host}
-
-	return proxyFunc(req)
-}
-
-// sanitizeDialHeaders drops hop-by-hop and WebSocket handshake headers from a header set that
-// is about to be sent on an upstream dial.
-func sanitizeDialHeaders(headers http.Header) http.Header {
-	out := http.Header{}
-
-	for key, values := range headers {
-		canonical := http.CanonicalHeaderKey(key)
-		if isHopByHop(canonical) {
-			continue
-		}
-
-		for _, v := range values {
-			out.Add(canonical, v)
-		}
-	}
-
-	return out
-}
-
-func isHopByHop(canonical string) bool {
-	return slices.Contains(hopByHopHeaders, canonical)
-}
-
-// handshakeError converts a rejected handshake response into *httpclient.Error.
-func handshakeError(wsURL string, resp *http.Response) error {
-	defer func() { _ = resp.Body.Close() }()
-
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxHandshakeErrorBody))
-
-	return &httpclient.Error{
-		Method:     http.MethodGet,
-		URL:        wsURL,
-		StatusCode: resp.StatusCode,
-		Status:     resp.Status,
-		Body:       body,
-		Headers:    resp.Header,
-	}
-}
-
-// ToWebSocketURL converts an http(s) URL into its ws(s) form; ws(s) URLs are returned unchanged.
-func ToWebSocketURL(rawURL string) (string, error) {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return "", fmt.Errorf("invalid websocket url: %w", err)
-	}
-
-	switch u.Scheme {
-	case "https":
-		u.Scheme = "wss"
-	case "http":
-		u.Scheme = "ws"
-	case "wss", "ws":
-	default:
-		return "", fmt.Errorf("unsupported websocket url scheme %q", u.Scheme)
-	}
-
-	return u.String(), nil
+	return string(runes)
 }

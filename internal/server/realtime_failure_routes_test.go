@@ -153,7 +153,7 @@ func newRealtimeFailureHarness(t *testing.T, specs ...realtimeFailureChannel) *r
 
 	auth := biz.NewAuthService(biz.AuthServiceParams{Ent: h.db, SystemService: h.system, APIKeyService: h.keys, AllowNoAuth: false})
 
-	registerRealtimeRoutes(
+	registerRealtimeRelayRoutes(
 		&Server{Engine: h.router, Config: Config{LLMRequestTimeout: 5 * time.Second}},
 		Handlers{OpenAI: &api.OpenAIHandlers{ChatCompletionHandlers: api.NewChatCompletionHandlers(orch)}},
 		Services{AuthService: auth, SystemService: h.system, RequestService: h.requests},

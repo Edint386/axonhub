@@ -33,3 +33,29 @@ test('both locales label the openai/realtime format', () => {
     );
   }
 });
+
+test('isRealtimeProtocol only treats the upstream websocket protocols as channel-owned', async () => {
+  const { isRealtimeProtocol } = await import('../channels/data/channel-realtime.ts');
+  // fork: the custom relay endpoint stays an ordinary endpoint
+  if (isRealtimeProtocol('openai/realtime-ws') !== true) throw new Error('openai/realtime-ws should be a protocol');
+  if (isRealtimeProtocol('qwen/realtime-ws') !== true) throw new Error('qwen/realtime-ws should be a protocol');
+  if (isRealtimeProtocol('openai/realtime') !== false) throw new Error('openai/realtime should not be a protocol');
+});
+
+test('does not flag a custom openai/realtime endpoint as legacy realtime', async () => {
+  const { hasLegacyRealtimeEndpoints } = await import('../channels/data/channel-realtime.ts');
+  if (hasLegacyRealtimeEndpoints([{ apiFormat: 'openai/realtime' }]) !== false) {
+    throw new Error('custom openai/realtime endpoint must not be flagged as legacy');
+  }
+  if (hasLegacyRealtimeEndpoints([{ apiFormat: 'openai/realtime-ws' }]) !== true) {
+    throw new Error('openai/realtime-ws should be flagged as legacy endpoint use');
+  }
+});
+
+test('getConfigurableApiFormatsForChannelType still offers openai/realtime', async () => {
+  const { getConfigurableApiFormatsForChannelType } = await import('../channels/data/protocol-options.ts');
+  const { configurableChannelEndpointApiFormats } = await import('../channels/data/schema.ts');
+  const formats = getConfigurableApiFormatsForChannelType('openai', configurableChannelEndpointApiFormats);
+  if (!formats.includes('openai/realtime')) throw new Error('openai/realtime missing from configurable formats');
+  if (formats.includes('openai/realtime-ws')) throw new Error('openai/realtime-ws should not be in endpoint format list');
+});

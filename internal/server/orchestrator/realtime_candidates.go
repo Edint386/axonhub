@@ -162,7 +162,7 @@ func (processor *ChatCompletionOrchestrator) SelectRealtime(ctx context.Context,
 
 	req := &llm.Request{
 		Model:       model,
-		RequestType: llm.RequestTypeRealtime,
+		RequestType: RealtimeRelayRequestType,
 		APIFormat:   llm.APIFormatOpenAIRealtime,
 		Stream:      lo.ToPtr(true),
 		RawRequest:  &httpclient.Request{Headers: rawHeaders},

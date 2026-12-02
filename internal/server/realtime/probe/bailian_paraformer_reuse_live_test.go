@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 
-	"github.com/looplj/axonhub/internal/server/realtime"
+	realtime "github.com/looplj/axonhub/internal/server/realtime/relay"
 )
 
 // TestBailianLive_ParaformerTaskReuse checks the one fact the gateway's commit handling relies

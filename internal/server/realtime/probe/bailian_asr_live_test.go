@@ -16,8 +16,8 @@ import (
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 
-	"github.com/looplj/axonhub/internal/server/realtime"
 	"github.com/looplj/axonhub/internal/server/realtime/audio"
+	realtime "github.com/looplj/axonhub/internal/server/realtime/relay"
 	"github.com/looplj/axonhub/llm/httpclient"
 )
 

@@ -74,7 +74,7 @@ func TestRealtimeParaformerGatewayLive(t *testing.T) {
 	orch := orchestrator.NewChatCompletionOrchestrator(channels, selector, h.requests, httpclient.NewHttpClient(), openai.NewInboundTransformer(), h.system, usage, nil, nil, nil, biz.NewLiveStreamRegistry(), orchestrator.NewChannelLimiterManager(), nil, orchestrator.PluginIntegration{})
 	auth := biz.NewAuthService(biz.AuthServiceParams{Ent: h.db, SystemService: h.system, APIKeyService: h.keys, AllowNoAuth: false})
 
-	registerRealtimeRoutes(
+	registerRealtimeRelayRoutes(
 		&Server{Engine: h.router, Config: Config{LLMRequestTimeout: 30 * time.Second}},
 		Handlers{OpenAI: &api.OpenAIHandlers{ChatCompletionHandlers: api.NewChatCompletionHandlers(orch)}},
 		Services{AuthService: auth, SystemService: h.system, RequestService: h.requests},

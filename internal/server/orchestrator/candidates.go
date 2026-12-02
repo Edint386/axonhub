@@ -145,6 +145,9 @@ func (s *DefaultSelector) selectChannelCadidates(ctx context.Context, req *llm.R
 		entries := ch.GetModelEntryGroups()
 
 		models, ok := entries[req.Model]
+		if ok {
+			models = filterChannelModelsForRequest(ch, models, req.RequestType)
+		}
 		if !ok || len(models) == 0 {
 			continue
 		}
@@ -742,6 +745,17 @@ func WithRoutingPolicyLoadBalancedSelector(
 }
 
 func (s *LoadBalancedSelector) Select(ctx context.Context, req *llm.Request) ([]*ChannelModelsCandidate, error) {
+	return s.selectCandidates(ctx, req, false)
+}
+
+// SelectAll returns the effective policy ordering without applying the retry
+// shortlist or tracking a selection. The caller tracks the first candidate
+// that can actually serve its request.
+func (s *LoadBalancedSelector) SelectAll(ctx context.Context, req *llm.Request) ([]*ChannelModelsCandidate, error) {
+	return s.selectCandidates(ctx, req, true)
+}
+
+func (s *LoadBalancedSelector) selectCandidates(ctx context.Context, req *llm.Request, selectAll bool) ([]*ChannelModelsCandidate, error) {
 	candidates, err := s.wrapped.Select(ctx, req)
 	if err != nil {
 		return nil, err
@@ -771,7 +785,9 @@ func (s *LoadBalancedSelector) Select(ctx context.Context, req *llm.Request) ([]
 	}
 
 	requiredCount := 1
-	if retryPolicy.Enabled {
+	if selectAll {
+		requiredCount = len(candidates)
+	} else if retryPolicy.Enabled {
 		requiredCount = 1 + retryPolicy.MaxChannelRetries
 	}
 
@@ -804,14 +820,14 @@ func (s *LoadBalancedSelector) Select(ctx context.Context, req *llm.Request) ([]
 		result = append(result, fallbackCandidates...)
 		result = append(result, quotaFallback...)
 
-		if loadBalancer != nil {
+		if loadBalancer != nil && !selectAll {
 			loadBalancer.TrackSelection(ctx, pinned)
 		}
 
 		return result, nil
 	}
 
-	preferred := s.sortCandidates(ctx, loadBalancer, candidates, req, requiredCount, requiredCount, true)
+	preferred := s.sortCandidates(ctx, loadBalancer, candidates, req, requiredCount, requiredCount, !selectAll)
 	if len(quotaFallback) == 0 {
 		return preferred, nil
 	}
@@ -1165,6 +1181,10 @@ func (s *SpecifiedChannelSelector) Select(ctx context.Context, req *llm.Request)
 		return nil, fmt.Errorf("model %s not supported in channel %s", req.Model, channel.Name)
 	}
 
+	if !allowsChannelModelForRequest(channel, entry, req.RequestType) {
+		return nil, nil
+	}
+
 	endpoints, forced := applyForcedAPIFormatsForRequest(ctx, channel, []biz.ChannelModelEntry{entry}, req.Model, req.RequestType, channel.ResolveEndpoints())
 	apiFormat := selectEndpointAPIFormat(ctx, channel, endpoints, req, forced)
 	if requiresExplicitEndpoint(req.RequestType) && apiFormat == "" {
@@ -1179,4 +1199,20 @@ func (s *SpecifiedChannelSelector) Select(ctx context.Context, req *llm.Request)
 	}
 
 	return []*ChannelModelsCandidate{candidate}, nil
+}
+
+// filterChannelModelsForRequest keeps the alias targets that the upstream
+// per-entry gate allows. // fork: custom multi-target aliases keep several
+// entries per model, and upstream checked only one.
+func filterChannelModelsForRequest(ch *biz.Channel, models []biz.ChannelModelEntry, requestType llm.RequestType) []biz.ChannelModelEntry {
+	if len(models) == 0 {
+		return models
+	}
+	allowed := make([]biz.ChannelModelEntry, 0, len(models))
+	for _, entry := range models {
+		if allowsChannelModelForRequest(ch, entry, requestType) {
+			allowed = append(allowed, entry)
+		}
+	}
+	return allowed
 }

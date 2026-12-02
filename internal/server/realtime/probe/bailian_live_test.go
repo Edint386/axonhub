@@ -31,10 +31,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 
-	"github.com/looplj/axonhub/internal/server/realtime"
 	"github.com/looplj/axonhub/internal/server/realtime/audio"
 	"github.com/looplj/axonhub/internal/server/realtime/dialect"
 	"github.com/looplj/axonhub/internal/server/realtime/dialect/bailian"
+	realtime "github.com/looplj/axonhub/internal/server/realtime/relay"
 )
 
 const (

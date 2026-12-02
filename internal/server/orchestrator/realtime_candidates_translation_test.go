@@ -60,12 +60,17 @@ func TestSelectRealtime_TranslationOnlyReachesBailianLiveTranslate(t *testing.T)
 	})
 
 	t.Run("other models are refused on the translation surface", func(t *testing.T) {
-		for _, model := range []string{"qwen3.8-omni-flash-realtime", "gpt-realtime", "gpt-realtime-translate"} {
+		for _, model := range []string{"qwen3.8-omni-flash-realtime", "gpt-realtime"} {
 			_, err := orch.SelectRealtime(ctx, RealtimeSelectionRequest{Model: model, Mode: biz.RealtimeModeWebSocket, Translation: true})
 			require.ErrorIs(t, err, ErrRealtimeNotTranslationModel, model)
 		}
 
-		_, err := orch.SelectRealtime(ctx, RealtimeSelectionRequest{Model: "no-such-model", Mode: biz.RealtimeModeWebSocket, Translation: true})
+		// Upstream reserves gpt-realtime-translate on openai channels for its gateway, so the
+		// relay (RealtimeRelayRequestType) no longer sees it as a candidate.
+		_, err := orch.SelectRealtime(ctx, RealtimeSelectionRequest{Model: "gpt-realtime-translate", Mode: biz.RealtimeModeWebSocket, Translation: true})
+		require.ErrorIs(t, err, biz.ErrInvalidModel)
+
+		_, err = orch.SelectRealtime(ctx, RealtimeSelectionRequest{Model: "no-such-model", Mode: biz.RealtimeModeWebSocket, Translation: true})
 		require.ErrorIs(t, err, biz.ErrInvalidModel)
 		require.NotErrorIs(t, err, ErrRealtimeNotTranslationModel)
 	})

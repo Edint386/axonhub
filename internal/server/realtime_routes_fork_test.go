@@ -13,7 +13,7 @@ import (
 )
 
 // TestSetupRoutes_RegistersRealtimeRoutes guards the one-line fork hook in routes.go
-// (`registerRealtimeRoutes(server, handlers, services)`). Dropping that line still compiles,
+// (`registerRealtimeGatewayRoutes(server, realtimeGroup, handlers, services)`). Dropping that line still compiles,
 // so this test goes through SetupRoutes itself and checks the realtime routes exist.
 func TestSetupRoutes_RegistersRealtimeRoutes(t *testing.T) {
 	h := newCodexRouteHarness(t)
@@ -47,7 +47,7 @@ func TestSetupRoutes_RegistersRealtimeRoutes(t *testing.T) {
 	}
 
 	for key, found := range want {
-		require.True(t, found, "route %s is missing: the registerRealtimeRoutes fork hook in routes.go was dropped", key)
+		require.True(t, found, "route %s is missing: the registerRealtimeGatewayRoutes fork hook in routes.go was dropped", key)
 	}
 }
 

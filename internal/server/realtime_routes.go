@@ -9,18 +9,25 @@ import (
 	"github.com/looplj/axonhub/internal/server/api"
 	"github.com/looplj/axonhub/internal/server/middleware"
 	"github.com/looplj/axonhub/internal/server/orchestrator"
-	"github.com/looplj/axonhub/internal/server/realtime"
+	rtrelay "github.com/looplj/axonhub/internal/server/realtime/relay"
 )
 
-// registerRealtimeRoutes mounts the OpenAI Realtime API relay (custom / fork feature).
+// registerRealtimeRelayRoutes mounts the OpenAI Realtime API relay (custom / fork feature).
 //
 // It is called from SetupRoutes next to registerCodexRoutes. The handler is built here from
 // the chat orchestrator and the shared services so that no upstream fx wiring changes; the
 // /codex mirror duplicates the Codex middleware list because registerCodexRoutes keeps it in
 // a local variable.
-func registerRealtimeRoutes(server *Server, handlers Handlers, services Services) {
+func registerRealtimeRelayRoutes(server *Server, handlers Handlers, services Services) {
+	registerRealtimeRelayRoutesShared(server, handlers, services, nil)
+}
+
+// registerRealtimeRelayRoutesShared is registerRealtimeRelayRoutes for SetupRoutes: GET routes
+// that also belong to upstream's gateway are offered to mountShared (the dispatcher) instead
+// of being registered twice.
+func registerRealtimeRelayRoutesShared(server *Server, handlers Handlers, services Services, shared map[string][]gin.HandlerFunc) map[string]bool {
 	if handlers.OpenAI == nil {
-		return
+		return nil
 	}
 
 	// Any chat-family orchestrator works: realtime only borrows its selection chain, services,
@@ -35,10 +42,10 @@ func registerRealtimeRoutes(server *Server, handlers Handlers, services Services
 	}
 
 	if orch == nil {
-		return
+		return nil
 	}
 
-	relay := realtime.NewRelay(realtime.LoadConfig(), orch, realtime.Services{
+	relay := rtrelay.NewRelay(rtrelay.LoadConfig(), orch, rtrelay.Services{
 		Request: orch.RequestService,
 		Usage:   orch.UsageLogService,
 		Quota:   orch.QuotaService,
@@ -50,7 +57,7 @@ func registerRealtimeRoutes(server *Server, handlers Handlers, services Services
 	// Server.Shutdown waits for this relay's live sessions before fx closes the database.
 	registerRealtimeDrainer(relay.Drain)
 
-	rt := api.NewRealtimeHandlers(relay, orch, server.Config.CORS.Enabled, server.Config.CORS.AllowedOrigins)
+	rt := api.NewRealtimeRelayHandlers(relay, orch, server.Config.CORS.Enabled, server.Config.CORS.AllowedOrigins)
 
 	// /v1 surface: the same middleware stack as the Responses WebSocket route, plus the
 	// browser subprotocol lifter in front of the API-key middleware.
@@ -68,7 +75,21 @@ func registerRealtimeRoutes(server *Server, handlers Handlers, services Services
 	httpMiddlewares := append([]gin.HandlerFunc{realtimeBodyLimit(relay.Config.CallBodyLimit)}, wsMiddlewares...)
 	httpMiddlewares = append(httpMiddlewares, middleware.WithTimeout(server.Config.LLMRequestTimeout))
 
-	mountRealtime(server, "/v1", rt, wsMiddlewares, httpMiddlewares)
+	used := map[string]bool{}
+	mountShared := func(path string, relayChain []gin.HandlerFunc) bool {
+		if shared == nil {
+			return false
+		}
+		upstreamChain, ok := shared[path]
+		if !ok {
+			return false
+		}
+		used[path] = true
+		registerDispatchedRealtimeRoute(server, path, upstreamChain, relayChain, orch)
+		return true
+	}
+
+	mountRealtime(server, "/v1", rt, wsMiddlewares, httpMiddlewares, mountShared)
 
 	// /codex mirror for clients whose base_url ends in /codex (gated like the Codex surface).
 	if handlers.CodexCompatibility != nil {
@@ -87,14 +108,25 @@ func registerRealtimeRoutes(server *Server, handlers Handlers, services Services
 		codexHTTP := append([]gin.HandlerFunc{realtimeBodyLimit(relay.Config.CallBodyLimit)}, codexWS...)
 		codexHTTP = append(codexHTTP, middleware.WithTimeout(server.Config.LLMRequestTimeout))
 
-		mountRealtime(server, "/codex", rt, codexWS, codexHTTP)
+		mountRealtime(server, "/codex", rt, codexWS, codexHTTP, mountShared)
 	}
+
+	return used
 }
 
-func mountRealtime(server *Server, prefix string, rt *api.RealtimeHandlers, wsMiddlewares, httpMiddlewares []gin.HandlerFunc) {
+// mountRealtime mounts the relay surface under prefix. When mountShared is set it is offered
+// the GET /realtime and /realtime/translations chains so the gateway dispatcher can own those
+// paths; a true return means the dispatcher registered them.
+func mountRealtime(server *Server, prefix string, rt *api.RealtimeRelayHandlers, wsMiddlewares, httpMiddlewares []gin.HandlerFunc, mountShared func(path string, relayChain []gin.HandlerFunc) bool) {
 	ws := server.Group(prefix, wsMiddlewares...)
-	ws.GET("/realtime", rt.Session(prefix))
-	ws.GET("/realtime/translations", rt.TranslationSession())
+	sessionChain := append(append([]gin.HandlerFunc{}, wsMiddlewares...), rt.Session(prefix))
+	translationChain := append(append([]gin.HandlerFunc{}, wsMiddlewares...), rt.TranslationSession())
+	if mountShared == nil || !mountShared(prefix+"/realtime", sessionChain) {
+		ws.GET("/realtime", rt.Session(prefix))
+	}
+	if mountShared == nil || !mountShared(prefix+"/realtime/translations", translationChain) {
+		ws.GET("/realtime/translations", rt.TranslationSession())
+	}
 	ws.GET("/live/:call_id", rt.Sideband(prefix))
 	ws.GET("/live", rt.NotSupported("the GPT-Live websocket transport requires an OpenAI API key on the client; use the WebRTC transport"))
 

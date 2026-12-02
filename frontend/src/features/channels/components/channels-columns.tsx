@@ -58,6 +58,7 @@ import { ChannelLimiterCell } from './channel-limiter-cell';
 import { ChannelsStatusDialog } from './channels-status-dialog';
 import { ChatProtocolIcon, MessagesProtocolIcon, ResponsesProtocolIcon } from './endpoint-protocol-icons';
 import { RELAY_PROTOCOLS, RELAY_PROTOCOL_LABEL_KEYS, getChannelRelayProtocols, type RelayProtocol } from '../data/relay-protocols';
+import { getRealtimeProviderBadgeClass } from '../data/channel-realtime';
 
 const WEIGHT_PRECISION = 4;
 const MIN_WEIGHT = 0;
@@ -519,9 +520,10 @@ const ProviderCell = memo(({ row }: { row: Row<Channel> }) => {
   const config = CHANNEL_CONFIGS[type];
   const provider = getProvider(type);
   const IconComponent = config.icon;
+  const realtimeBadgeClass = getRealtimeProviderBadgeClass(row.original.settings?.realtime);
   return (
     <div className='flex justify-center'>
-      <Badge variant='outline' className={cn('capitalize', config.color)}>
+      <Badge variant='outline' className={cn('capitalize', realtimeBadgeClass ?? config.color)}>
         <div className='flex items-center gap-2'>
           <IconComponent size={16} className='shrink-0' />
           <span>{t(`channels.providers.${provider}`)}</span>
@@ -806,8 +808,8 @@ const RELAY_PROTOCOL_ACTIVE_CLASSES: Record<RelayProtocol, string> = {
 const EndpointProtocolsCell = memo(({ channel }: { channel: Channel }) => {
   const { t } = useTranslation();
   const protocols = useMemo(
-    () => getChannelRelayProtocols(channel.defaultEndpoints, channel.endpoints),
-    [channel.defaultEndpoints, channel.endpoints]
+    () => getChannelRelayProtocols(channel.defaultEndpoints, channel.endpoints, channel.settings?.realtime?.enabled),
+    [channel.defaultEndpoints, channel.endpoints, channel.settings?.realtime?.enabled]
   );
 
   return (
@@ -1199,7 +1201,7 @@ export const createColumns = (
     },
     {
       id: 'endpointProtocols',
-      accessorFn: (row) => Array.from(getChannelRelayProtocols(row.defaultEndpoints, row.endpoints)).join(','),
+      accessorFn: (row) => Array.from(getChannelRelayProtocols(row.defaultEndpoints, row.endpoints, row.settings?.realtime?.enabled)).join(','),
       header: ({ column }) => (
         <DataTableColumnHeader column={column} title={t('channels.columns.endpointProtocols')} className='justify-center' />
       ),

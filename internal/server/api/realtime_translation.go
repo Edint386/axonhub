@@ -9,13 +9,13 @@ import (
 
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/server/middleware"
-	"github.com/looplj/axonhub/internal/server/realtime"
+	"github.com/looplj/axonhub/internal/server/realtime/relay"
 )
 
 // TranslationSession serves GET {prefix}/realtime/translations?model=: an OpenAI realtime
 // translation session over WebSocket (the official SDKs' realtime.translations clients),
 // relayed to a Bailian Qwen-LiveTranslate realtime model.
-func (h *RealtimeHandlers) TranslationSession() gin.HandlerFunc {
+func (h *RealtimeRelayHandlers) TranslationSession() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if err := websocketHandshakeError(c.Request); err != nil {
 			JSONError(c, http.StatusBadRequest, err)
@@ -51,7 +51,7 @@ func (h *RealtimeHandlers) TranslationSession() gin.HandlerFunc {
 			return
 		}
 
-		prepared, perr := h.relay.Prepare(ctx, realtime.SessionRequest{
+		prepared, perr := h.relay.Prepare(ctx, relay.SessionRequest{
 			Model:       model,
 			Query:       query,
 			Headers:     c.Request.Header,
