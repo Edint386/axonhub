@@ -47,7 +47,7 @@ func TestDispatchRealtimeChain_RunsOnlyTheChosenSide(t *testing.T) {
 	dispatchRealtimeChain(up, rel, nil)(c)
 	require.Equal(t, 0, upstream)
 	require.Equal(t, 1, relay)
-	require.Equal(t, http.StatusAccepted, w.Code)
+	require.Equal(t, http.StatusAccepted, c.Writer.Status())
 
 	// call_id → relay even if an orchestrator is present
 	upstream, relay = 0, 0
