@@ -719,7 +719,9 @@ func (p *PersistentOutboundTransformer) TransformRequest(ctx context.Context, ll
 	// value means the serialized provider body contains a semantic change and
 	// must not later be replaced by the original raw body.
 	originalRequest := llmRequest
-	llmRequest = applyTransformOptions(llmRequest, candidate.Channel.Settings)
+	var prunedImages bool
+	llmRequest, prunedImages = applyTransformOptionsWithStatus(llmRequest, candidate.Channel.Settings)
+	p.state.SkipRequestBodyPassThrough = prunedImages
 	llmRequest = applyReasoningEffortMapping(llmRequest, candidate.Channel.Settings)
 	llmRequest = applyModelDefaultMaxTokens(llmRequest, candidate, outboundFormat)
 	if llmRequest != originalRequest {
@@ -1008,6 +1010,7 @@ func (p *PersistentOutboundTransformer) NextChannel(ctx context.Context) error {
 	p.state.RequestExec = nil
 	p.state.PassThroughApplied = false
 	p.state.PassThroughBodyBlocked = false
+	p.state.SkipRequestBodyPassThrough = false
 
 	candidate := p.state.ChannelModelsCandidates[p.state.CurrentCandidateIndex]
 	p.state.CurrentCandidate = candidate
@@ -1140,6 +1143,7 @@ func (p *PersistentOutboundTransformer) PrepareForRetry(ctx context.Context) err
 	p.state.RequestExec = nil
 	p.state.PassThroughApplied = false
 	p.state.PassThroughBodyBlocked = false
+	p.state.SkipRequestBodyPassThrough = false
 	p.state.CleanEOFCompletionEvidence = false
 	p.state.StreamCompleted = false
 	p.state.OutboundStreamTerminal = streamTerminalNone

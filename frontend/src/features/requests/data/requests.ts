@@ -46,15 +46,8 @@ function buildRequestsQuery(permissions: { canViewApiKeys: boolean; canViewChann
     : '';
 
   return `
-    query GetRequests(
-      $first: Int
-      $after: Cursor
-      $last: Int
-      $before: Cursor
-      $orderBy: RequestOrder
-      $where: RequestWhereInput
-    ) {
-      requests(first: $first, after: $after, last: $last, before: $before, orderBy: $orderBy, where: $where) {
+    query GetRequests($input: QueryRequestInput!) {
+      queryRequests(input: $input) {
         edges {
           node {
             id
@@ -306,6 +299,7 @@ export function useRequests(variables?: {
   last?: number;
   before?: string;
   orderBy?: { field: 'CREATED_AT'; direction: 'ASC' | 'DESC' };
+  hasRetries?: boolean;
   where?: {
     status?: string;
     source?: string;
@@ -314,6 +308,12 @@ export function useRequests(variables?: {
     statusIn?: string[];
     sourceIn?: string[];
     projectID?: string;
+    hasExecutionsWith?: Array<{
+      channelID?: string;
+      channelIDIn?: string[];
+      [key: string]: any;
+    }>;
+    or?: Array<Record<string, any>>;
     [key: string]: any;
   };
 }, options?: { projectId?: string | null; scopeToSelectedProject?: boolean; enabled?: boolean }) {
@@ -333,16 +333,17 @@ export function useRequests(variables?: {
         const headers = projectId ? { 'X-Project-ID': projectId } : undefined;
 
         // Add project filter if project scoping is enabled
-        const finalVariables = {
+        const mergedWhere: Record<string, any> = {
+          ...variables?.where,
+          ...(scopeToSelectedProject && projectId && { projectID: projectId }),
+        };
+        const input = {
           ...variables,
-          where: {
-            ...variables?.where,
-            ...(scopeToSelectedProject && projectId && { projectID: projectId }),
-          },
+          where: Object.keys(mergedWhere).length > 0 ? mergedWhere : undefined,
         };
 
-        const data = await graphqlRequest<{ requests: RequestConnection }>(query, finalVariables, headers);
-        return requestConnectionSchema.parse(data?.requests);
+        const data = await graphqlRequest<{ queryRequests: RequestConnection }>(query, { input }, headers);
+        return requestConnectionSchema.parse(data?.queryRequests);
       } catch (error) {
         handleError(error, t('common.errors.internalServerError'));
         throw error;
@@ -437,6 +438,7 @@ export async function fetchAdjacentRequestPage(params: {
   direction: 'older' | 'newer';
   pageSize: number;
   where?: Record<string, any>;
+  hasRetries?: boolean;
   permissions: { canViewApiKeys: boolean; canViewChannels: boolean; canViewCallerUser: boolean };
   projectId?: string | null;
 }): Promise<{ requests: Request[]; pageInfo: RequestConnection['pageInfo'] }> {
@@ -450,12 +452,14 @@ export async function fetchAdjacentRequestPage(params: {
   if (params.projectId) where.projectID = params.projectId;
 
   const headers = params.projectId ? { 'X-Project-ID': params.projectId } : undefined;
-  const data = await graphqlRequest<{ requests: RequestConnection }>(
-    query,
-    { ...variables, where: Object.keys(where).length > 0 ? where : undefined, orderBy: { field: 'CREATED_AT', direction: 'DESC' } },
-    headers
-  );
-  const result = requestConnectionSchema.parse(data?.requests);
+  const input = {
+    ...variables,
+    where: Object.keys(where).length > 0 ? where : undefined,
+    ...(params.hasRetries !== undefined && { hasRetries: params.hasRetries }),
+    orderBy: { field: 'CREATED_AT', direction: 'DESC' },
+  };
+  const data = await graphqlRequest<{ queryRequests: RequestConnection }>(query, { input }, headers);
+  const result = requestConnectionSchema.parse(data?.queryRequests);
   return { requests: result.edges.map((e) => e.node), pageInfo: result.pageInfo };
 }
 
