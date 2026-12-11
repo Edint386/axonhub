@@ -286,6 +286,7 @@
   "price.apply.multiplier": "Multiplier",
   "price.apply.multiplierInvalid": "Enter a valid non-negative number",
   "price.apply.exchangeRate": "Exchange rate",
+  "price.apply.exchangeRateRequired": "Enter an exchange rate first: the system currency could not be read.",
   "price.apply.setDefaultExchangeRate": "Set as default",
   "price.apply.defaultExchangeRateSaved": "Default exchange rate set to {{rate}}",
   "price.apply.defaultExchangeRateSaveFailed": "Could not save the default exchange rate in this browser.",
