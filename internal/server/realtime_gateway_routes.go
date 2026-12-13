@@ -91,10 +91,21 @@ func runGinChain(c *gin.Context, chain []gin.HandlerFunc) {
 	}
 }
 
+// runGinChain ordering constraint: the chain is executed by hand because gin allows only one
+// registered handler chain per route. Inside the chain c.Next() is a no-op (the dispatcher
+// itself is the route's final handler), so any middleware code written after c.Next() would run
+// BEFORE the rest of the chain instead of after it — the reverse of gin semantics. Every
+// middleware on these chains must therefore be pre-only: do all its work before c.Next() and
+// keep nothing behind it, or use c.IsAborted()-style early writes. Do not add middleware with
+// post-Next logic (for example response capture or cleanup) to these chains; it will silently
+// run out of order. WithRealtimeResponseHeaders already observes this constraint for the
+// WebSocket path.
+
 // realtimeGatewayDispatch reports whether the request should be served by upstream's gateway.
 // The relay gets the request if any of these holds:
 //   - it has a call_id or intent query,
-//   - it has the OpenAI-Beta: realtime=v1 header,
+//   - it speaks the beta realtime protocol (same check the relay itself applies: OpenAI-Beta
+//     contains realtime=v1 anywhere in its comma list, or the subprotocols carry the beta token),
 //   - its Sec-WebSocket-Protocol contains openai-insecure-api-key.
 //
 // Otherwise the request goes upstream when RealtimeGatewayServes(model) holds. If nothing
@@ -103,18 +114,32 @@ func realtimeGatewayDispatch(r *http.Request, orch *orchestrator.ChatCompletionO
 	if r == nil {
 		return false
 	}
-	query := r.URL.Query()
-	if query.Get("call_id") != "" || query.Get("intent") != "" {
-		return false
-	}
-	if strings.EqualFold(strings.TrimSpace(r.Header.Get("OpenAI-Beta")), "realtime=v1") {
-		return false
-	}
-	if strings.Contains(strings.ToLower(r.Header.Get("Sec-WebSocket-Protocol")), "openai-insecure-api-key.") {
+	if realtimeRelayClaims(r) {
 		return false
 	}
 	if orch == nil {
 		return false
 	}
-	return orch.RealtimeGatewayServes(r.Context(), strings.TrimSpace(query.Get("model")))
+	return orch.RealtimeGatewayServes(r.Context(), strings.TrimSpace(r.URL.Query().Get("model")))
+}
+
+// realtimeRelayClaims reports whether the request carries any marker that belongs to the custom
+// relay, independent of which channels exist. Keeping this a pure helper lets tests pin the
+// beta-header mirroring without a working orchestrator (a nil-selector orchestrator never sends
+// anything upstream, so dispatch-level tests cannot tell the checks apart).
+func realtimeRelayClaims(r *http.Request) bool {
+	query := r.URL.Query()
+	if query.Get("call_id") != "" || query.Get("intent") != "" {
+		return true
+	}
+	// fork: dispatch must mirror middleware.IsRealtimeBetaRequest exactly, otherwise a beta
+	// client whose header is a comma list or spans several header lines would be sent to
+	// upstream's GA gateway while the relay itself would have recognized it as beta.
+	if middleware.IsRealtimeBetaRequest(r) {
+		return true
+	}
+	if strings.Contains(strings.ToLower(r.Header.Get("Sec-WebSocket-Protocol")), "openai-insecure-api-key.") {
+		return true
+	}
+	return false
 }
