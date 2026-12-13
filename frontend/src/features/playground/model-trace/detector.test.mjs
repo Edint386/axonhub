@@ -55,7 +55,7 @@ test('sha256Hex still works when crypto.subtle is missing', async () => {
 
 test('loads the official snapshot when crypto.subtle is missing', async () => {
   const loaded = await withoutSubtle(() => decodeDetectorSnapshot(bundle, compressed));
-  assert.equal(loaded.bank.models.length, 75);
+  assert.equal(loaded.bank.models.length, 84);
   assert.equal(loaded.bundle.files['shared_detector.bin'].sha256, bundle.files['shared_detector.bin'].sha256);
   const uncompressed = decompress(compressed);
   assert.equal(nodeSha256Hex(uncompressed), bundle.files['shared_detector.bin'].sha256);

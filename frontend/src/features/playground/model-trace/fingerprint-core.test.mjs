@@ -15,7 +15,7 @@ const { bank, detector } = loaded;
 test('loads the lm-detector snapshot and not the old ModelTrace bank', () => {
   assert.equal(bundle.schema, 'lmfpd-data-v1');
   assert.equal(bundle.detector_schema, 'shared-detector-v2');
-  assert.equal(bank.models.length, 75);
+  assert.equal(bank.models.length, 84);
   assert.ok(bank.models.some((model) => model.id === 'claude-opus-4.7'));
   assert.equal(existsSync(join(dir, 'unified_bank.json')), false);
   assert.equal(existsSync(join(dir, 'testdata', 'parity.json')), false);

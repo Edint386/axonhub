@@ -5,16 +5,14 @@ import { runProbes } from './runner.ts';
 
 const goodAnswer = (count) => Array.from({ length: count }, (_, index) => (index * 37) % 355 + 1).join(', ');
 
-// Official challenge templates may be ZH / EN / JA / KO / FR; pull the asked-for count from any of them.
+// Official challenge templates span 11 languages; the asked-for count is the bare integer
+// right before the 1..355 range marker, or (JA / KO) the first bare integer after it.
 function expectedCountFromPrompt(prompt) {
   const match =
-    prompt.match(/ (\d+) 个 1 到 355/) ||
-    prompt.match(/ (\d+) integers from 1 to 355/) ||
-    prompt.match(/1 から 355 まで（両端を含む）の整数を (\d+) 個/) ||
-    prompt.match(/정수 (\d+)개를 고르세요/) ||
-    prompt.match(/ (\d+) entiers compris entre 1 et 355/);
+    prompt.match(/(\d+)(?!\d)\D{0,30}?1 ?(?:到|から|부터|to|et|до|bis|al|a|da|đến)[^0-9]{0,15}?355/) ||
+    prompt.match(/355\D{0,25}?(\d+)(?!\d)/);
   const count = Number(match?.[1]);
-  if (!Number.isFinite(count)) throw new Error(`cannot read expected count from prompt: ${prompt.slice(0, 80)}`);
+  if (!Number.isFinite(count) || count < 200) throw new Error(`cannot read expected count from prompt: ${prompt.slice(0, 80)}`);
   return count;
 }
 

@@ -14,9 +14,9 @@ transport; only the scoring algorithm and fingerprint data come from lm-detector
 The previous ModelTrace Hellinger / Ordered-block port and `unified_bank.json`
 are not kept.
 
-Pinned source: Ikaleio/lm-detector `70159b7536a2ceb55c478c8c9472da81d3627e59`
-(2026-11-19). Detector / bank `built_at`: `2026-11-19T05:26:09.347356+00:00`
-(UTC; 2026-11-19 13:26 Asia/Shanghai). See `vendor/lm-detector/SOURCE.md`.
+Pinned source: Ikaleio/lm-detector `dbd87fdc57e20a7f4409e54f24009154968ee680`
+(2026-12-11). Detector / bank `built_at`: `2026-12-11T19:13:40.366Z`
+(UTC; 2026-12-12 03:13 Asia/Shanghai). See `vendor/lm-detector/SOURCE.md`.
 
 | File                                                                   | Role                                                                                                   |
 | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |

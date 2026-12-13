@@ -2,8 +2,8 @@
 
 Browser-safe scoring and challenge modules copied from [Ikaleio/lm-detector](https://github.com/Ikaleio/lm-detector).
 
-- Commit: `70159b7536a2ceb55c478c8c9472da81d3627e59` (2026-11-19, `feat(data): add Hy4 and Hy4 Flash from Tencent`)
-- Detector / bank `built_at`: `2026-11-19T05:26:09.347356+00:00`
+- Commit: `dbd87fdc57e20a7f4409e54f24009154968ee680` (2026-12-11, `feat(data): enroll GPT-6.3 Astra from OpenRouter`)
+- Detector / bank `built_at`: `2026-12-11T19:13:40.366Z`
 - License: MIT (see `LICENSE`; copyright still mentions xqy2006, as in the upstream repo)
 
 Copied from `shared/`:
