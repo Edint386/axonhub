@@ -19,6 +19,7 @@ import { Route as errors403RouteImport } from './routes/(errors)/403'
 import { Route as errors404RouteImport } from './routes/(errors)/404'
 import { Route as errors500RouteImport } from './routes/(errors)/500'
 import { Route as errors503RouteImport } from './routes/(errors)/503'
+import { Route as publicApiKeyUsageRouteImport } from './routes/(public)/api-key-usage'
 import { Route as AuthenticatedIndexRouteImport } from './routes/_authenticated/index'
 import { Route as AuthenticatedPermissionRouteImport } from './routes/_authenticated/permission'
 import { Route as AuthenticatedSettingsRouteRouteImport } from './routes/_authenticated/settings/route'
@@ -107,6 +108,11 @@ const errors500Route = errors500RouteImport.update({
 const errors503Route = errors503RouteImport.update({
   id: '/(errors)/503',
   path: '/503',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const publicApiKeyUsageRoute = publicApiKeyUsageRouteImport.update({
+  id: '/(public)/api-key-usage',
+  path: '/api-key-usage',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AuthenticatedIndexRoute = AuthenticatedIndexRouteImport.update({
@@ -356,6 +362,7 @@ export interface FileRoutesByFullPath {
   '/404': typeof errors404Route
   '/500': typeof errors500Route
   '/503': typeof errors503Route
+  '/api-key-usage': typeof publicApiKeyUsageRoute
   '/permission': typeof AuthenticatedPermissionRoute
   '/dashboard/channel-success-rates': typeof AuthenticatedDashboardChannelSuccessRatesRoute
   '/requests/$requestId': typeof AuthenticatedRequestsRequestIdRoute
@@ -405,6 +412,7 @@ export interface FileRoutesByTo {
   '/404': typeof errors404Route
   '/500': typeof errors500Route
   '/503': typeof errors503Route
+  '/api-key-usage': typeof publicApiKeyUsageRoute
   '/permission': typeof AuthenticatedPermissionRoute
   '/': typeof AuthenticatedIndexRoute
   '/dashboard/channel-success-rates': typeof AuthenticatedDashboardChannelSuccessRatesRoute
@@ -458,6 +466,7 @@ export interface FileRoutesById {
   '/(errors)/404': typeof errors404Route
   '/(errors)/500': typeof errors500Route
   '/(errors)/503': typeof errors503Route
+  '/(public)/api-key-usage': typeof publicApiKeyUsageRoute
   '/_authenticated/permission': typeof AuthenticatedPermissionRoute
   '/_authenticated/': typeof AuthenticatedIndexRoute
   '/_authenticated/dashboard/channel-success-rates': typeof AuthenticatedDashboardChannelSuccessRatesRoute
@@ -512,6 +521,7 @@ export interface FileRouteTypes {
     | '/404'
     | '/500'
     | '/503'
+    | '/api-key-usage'
     | '/permission'
     | '/dashboard/channel-success-rates'
     | '/requests/$requestId'
@@ -561,6 +571,7 @@ export interface FileRouteTypes {
     | '/404'
     | '/500'
     | '/503'
+    | '/api-key-usage'
     | '/permission'
     | '/'
     | '/dashboard/channel-success-rates'
@@ -613,6 +624,7 @@ export interface FileRouteTypes {
     | '/(errors)/404'
     | '/(errors)/500'
     | '/(errors)/503'
+    | '/(public)/api-key-usage'
     | '/_authenticated/permission'
     | '/_authenticated/'
     | '/_authenticated/dashboard/channel-success-rates'
@@ -665,6 +677,7 @@ export interface RootRouteChildren {
   errors404Route: typeof errors404Route
   errors500Route: typeof errors500Route
   errors503Route: typeof errors503Route
+  publicApiKeyUsageRoute: typeof publicApiKeyUsageRoute
   OauthOidcIdpCallbackRoute: typeof OauthOidcIdpCallbackRoute
 }
 
@@ -738,6 +751,13 @@ declare module '@tanstack/react-router' {
       path: '/503'
       fullPath: '/503'
       preLoaderRoute: typeof errors503RouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/(public)/api-key-usage': {
+      id: '/(public)/api-key-usage'
+      path: '/api-key-usage'
+      fullPath: '/api-key-usage'
+      preLoaderRoute: typeof publicApiKeyUsageRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_authenticated/': {
@@ -1143,6 +1163,7 @@ const rootRouteChildren: RootRouteChildren = {
   errors404Route: errors404Route,
   errors500Route: errors500Route,
   errors503Route: errors503Route,
+  publicApiKeyUsageRoute: publicApiKeyUsageRoute,
   OauthOidcIdpCallbackRoute: OauthOidcIdpCallbackRoute,
 }
 export const routeTree = rootRouteImport

@@ -13,7 +13,6 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/looplj/axonhub/internal/authz"
-	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/usagelog"
 	"github.com/looplj/axonhub/internal/log"
@@ -60,16 +59,13 @@ func NewQuotaService(entClient *ent.Client, systemService *SystemService) *Quota
 // accepts no target identifier and fails closed if the principal and key entity
 // do not identify the same key.
 func (s *QuotaService) CurrentAPIKeyUsage(ctx context.Context) (QuotaUsage, error) {
-	principal, ok := authz.GetPrincipal(ctx)
-	apiKey, keyOK := contexts.GetAPIKey(ctx)
-	if !ok || !principal.IsAPIKey() || principal.APIKeyID == nil || *principal.APIKeyID <= 0 ||
-		!keyOK || apiKey == nil || apiKey.ID != *principal.APIKeyID {
-		return QuotaUsage{}, ErrCurrentAPIKeyRequired
+	apiKeyID, err := currentAPIKeyID(ctx)
+	if err != nil {
+		return QuotaUsage{}, err
 	}
 
 	// Capture the authenticated ID before GetQuota detaches host reads from the
 	// caller's identity and request-scoped values.
-	apiKeyID := apiKey.ID
 	result, err := s.GetQuota(ctx, apiKeyID, &objects.APIKeyQuota{
 		Period: objects.APIKeyQuotaPeriod{Type: objects.APIKeyQuotaPeriodTypeAllTime},
 	})
