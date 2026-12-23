@@ -1023,6 +1023,7 @@ func writeResponsesWebSocketInterrupted(
 	turn *responsesWebSocketActiveTurn,
 	streamID string,
 ) error {
+	//nolint:nilerr // A canceled WebSocket session means there is no client left to notify; nil means no write error, not a swallowed processing error.
 	if sessionCtx != nil && sessionCtx.Err() != nil {
 		return nil
 	}
