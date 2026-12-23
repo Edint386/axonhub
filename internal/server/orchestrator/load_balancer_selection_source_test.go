@@ -40,3 +40,28 @@ func TestTrackSelectionSkipsSyntheticProbeTraffic(t *testing.T) {
 		require.Empty(t, tracker.selections)
 	})
 }
+
+// A probe may sort channels while diagnosing them, but it must not consume the
+// shared strict round-robin cursor. Otherwise health checks would silently move
+// the real-traffic rotation forward even though they never count as traffic.
+func TestStrictRoundRobinProbeDoesNotConsumeCursor(t *testing.T) {
+	ctx := context.Background()
+	probeCtx := contexts.WithSource(ctx, entrequest.SourceTest)
+	lb := NewLoadBalancer(nil, nil, NewRoundRobinStrategy()).
+		WithoutWeightTieBreaker().
+		WithRoundRobinHealthFilter(NewRoundRobinHealthStrategy()).
+		WithStrictRoundRobinCursor()
+
+	candidates := []*ChannelModelsCandidate{
+		{Channel: &biz.Channel{Channel: &ent.Channel{ID: 1}}, Priority: 0},
+		{Channel: &biz.Channel{Channel: &ent.Channel{ID: 2}}, Priority: 0},
+		{Channel: &biz.Channel{Channel: &ent.Channel{ID: 3}}, Priority: 0},
+	}
+
+	require.Equal(t, 1, lb.Sort(probeCtx, candidates, "gpt-4", false, 1)[0].Channel.ID)
+	require.Equal(t, 1, lb.Sort(probeCtx, candidates, "gpt-4", false, 1)[0].Channel.ID)
+
+	require.Equal(t, 1, lb.Sort(ctx, candidates, "gpt-4", false, 1)[0].Channel.ID)
+	require.Equal(t, 2, lb.Sort(ctx, candidates, "gpt-4", false, 1)[0].Channel.ID)
+	require.Equal(t, 3, lb.Sort(ctx, candidates, "gpt-4", false, 1)[0].Channel.ID)
+}
