@@ -72,7 +72,10 @@ type AutoRefresher interface {
 // collide after lowercasing — higher number wins.
 var sourcePriority = map[string]int{"direct": 4, "auto_trim": 3, "mapping": 2, "prefix": 1}
 
-func setupAutoRefresh(ch *Channel, refresher AutoRefresher, opts oauth.AutoRefreshOptions) {
+func (svc *ChannelService) setupAutoRefresh(ch *Channel, refresher AutoRefresher, opts oauth.AutoRefreshOptions) {
+	opts.OnRefreshRejected = func(code string) {
+		svc.publishOAuthRefreshRejected(context.Background(), ch.Channel, code)
+	}
 	ch.startTokenProvider = func() {
 		refresher.StartAutoRefresh(context.Background(), opts)
 	}
@@ -427,7 +430,7 @@ func (svc *ChannelService) buildCodexOutboundWithRefresh(
 		})
 
 		if ch != nil && ch.startTokenProvider == nil {
-			setupAutoRefresh(ch, p, oauth.AutoRefreshOptions{})
+			svc.setupAutoRefresh(ch, p, oauth.AutoRefreshOptions{})
 		}
 
 		return codex.NewOutboundTransformer(codex.Params{
@@ -1208,7 +1211,7 @@ func (svc *ChannelService) buildChannelWithTransformer(c *ent.Channel, apiKeyOve
 			return nil, fmt.Errorf("failed to create xAI subscription outbound transformer: %w", err)
 		}
 		ch.Outbound = outbound
-		setupAutoRefresh(ch, tokens, oauth.AutoRefreshOptions{})
+		svc.setupAutoRefresh(ch, tokens, oauth.AutoRefreshOptions{})
 
 		return ch, nil
 	case channel.TypeLongcatAnthropic:
@@ -1299,7 +1302,7 @@ func (svc *ChannelService) buildChannelWithTransformer(c *ent.Channel, apiKeyOve
 					HTTPClient:  httpClient,
 					OnRefreshed: svc.onTokenRefreshed(c),
 				})
-				setupAutoRefresh(ch, provider, oauth.AutoRefreshOptions{})
+				svc.setupAutoRefresh(ch, provider, oauth.AutoRefreshOptions{})
 				tokens = provider
 			}
 
@@ -1679,7 +1682,7 @@ func (svc *ChannelService) buildChannelWithTransformer(c *ent.Channel, apiKeyOve
 			return nil, fmt.Errorf("failed to create github_copilot outbound transformer: %w", err)
 		}
 		ch.Outbound = transformer
-		setupAutoRefresh(ch, p, oauth.AutoRefreshOptions{
+		svc.setupAutoRefresh(ch, p, oauth.AutoRefreshOptions{
 			Interval:      5 * time.Minute,
 			RefreshBefore: 5 * time.Minute,
 		})
@@ -1831,7 +1834,7 @@ func (svc *ChannelService) buildChannelWithTransformer(c *ent.Channel, apiKeyOve
 		ch.Outbound = transformer
 		tokens := transformer.GetTokenProvider()
 		if tokens != nil {
-			setupAutoRefresh(ch, tokens, oauth.AutoRefreshOptions{})
+			svc.setupAutoRefresh(ch, tokens, oauth.AutoRefreshOptions{})
 		}
 
 		return ch, nil
